@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+*.swp
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.secret
+*.local
+secrets/
+tmp/

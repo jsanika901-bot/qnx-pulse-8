@@ -1,0 +1,6 @@
+{
+  "name": "QNX-PULSE 8.0",
+  "description": "Industrial-grade QNX SDP 8.0 Host Developer Workbench powered by the TIMEGUARD Deterministic Reliability Engine and Gemini Engineering Advisor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
