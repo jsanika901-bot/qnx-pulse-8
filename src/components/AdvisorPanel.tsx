@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { AlertCircle, Cpu, Send, ShieldAlert, Terminal } from 'lucide-react';
-import { AdvisorStructuredResponse } from '../types/qnx';
+import { ActiveTab, AdvisorStructuredResponse } from '../types/qnx';
 
 interface AdvisorPanelProps {
-  activeFocus: 'ifs' | 'ipc' | 'trace' | 'toolchain';
+  activeFocus: ActiveTab;
+  activeSourceLabel?: string;
   response: AdvisorStructuredResponse | null;
   loading: boolean;
   errorMsg: string | null;
@@ -14,6 +15,7 @@ interface AdvisorPanelProps {
 
 export function AdvisorPanel({
   activeFocus,
+  activeSourceLabel,
   response,
   loading,
   errorMsg,
@@ -41,7 +43,8 @@ export function AdvisorPanel({
               Gemini Engineering Advisor
             </h3>
             <p className="text-xs text-slate-400">
-              Model: <code className="text-slate-300">gemini-2.5-flash</code> · Output format: Deterministic Evidence → Engineering Implication → Suggested Fix
+              Model: <code className="text-slate-300">{response?.model ?? 'gemini-2.5-flash'}</code>
+              {activeSourceLabel ? ` · Source: ${activeSourceLabel}` : ''} · Format: Deterministic Evidence → Implication → Fix
             </p>
           </div>
         </div>
@@ -101,7 +104,7 @@ export function AdvisorPanel({
                 {response.mode === 'gemini' ? (
                   <>
                     <Terminal className="w-3.5 h-3.5 text-[#00D4FF]" />
-                    <span className="text-[#00D4FF]">Gemini 2.5 Flash</span>
+                    <span className="text-[#00D4FF]">{response.model ?? 'gemini-2.5-flash'}</span>
                   </>
                 ) : (
                   <>

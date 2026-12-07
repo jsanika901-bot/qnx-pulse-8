@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react';
 import { AlertOctagon, ArrowRight, CheckCircle2, Info, RefreshCw, ShieldCheck, Wand2 } from 'lucide-react';
 import { IPC_PRESETS } from '../data/presets';
-import { DiagnosticSeverity, IpcAnalysisResult, IpcEdge, IpcThreadNode } from '../types/qnx';
+import {
+  DiagnosticCounts,
+  DiagnosticFinding,
+  DiagnosticSeverity,
+  IpcAnalysisResult,
+  IpcEdge,
+  IpcThreadNode,
+} from '../types/qnx';
 import { FindingsList } from './FindingsList';
 
 interface IpcPriorityModuleProps {
@@ -11,6 +18,34 @@ interface IpcPriorityModuleProps {
   onSelectPreset: (presetId: string) => void;
   analysis: IpcAnalysisResult;
   onAskAdvisor: (question: string) => void;
+}
+
+interface AppliedIpcBaseline {
+  appliedCode: string;
+  sourceCounts: DiagnosticCounts;
+  sourceFindings: DiagnosticFinding[];
+}
+
+function computeResolvedIpcFindings(
+  sourceFindings: DiagnosticFinding[],
+  remainingFindings: DiagnosticFinding[]
+): DiagnosticFinding[] {
+  const remainingBucket = new Map<string, number>();
+  for (const f of remainingFindings) {
+    const key = `${f.ruleId}::${f.title}`;
+    remainingBucket.set(key, (remainingBucket.get(key) ?? 0) + 1);
+  }
+  const resolved: DiagnosticFinding[] = [];
+  for (const f of sourceFindings) {
+    const key = `${f.ruleId}::${f.title}`;
+    const count = remainingBucket.get(key) ?? 0;
+    if (count > 0) {
+      remainingBucket.set(key, count - 1);
+    } else {
+      resolved.push(f);
+    }
+  }
+  return resolved;
 }
 
 export function IpcPriorityModule({
@@ -24,33 +59,64 @@ export function IpcPriorityModule({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+  const [remediatedHighlightedLine, setRemediatedHighlightedLine] = useState<number | null>(null);
   const [viewMode, setViewMode] = useState<'editor' | 'diff' | 'remediated'>('editor');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | DiagnosticSeverity>('ALL');
+  const [remediationBaseline, setRemediationBaseline] = useState<AppliedIpcBaseline | null>(null);
+
+  const activeBaseline =
+    remediationBaseline && remediationBaseline.appliedCode === code ? remediationBaseline : null;
+
+  const isRemediatedPreview = viewMode === 'remediated' && Boolean(analysis.remediatedMetrics);
+  const rem = analysis.remediatedMetrics;
+
+  const displayedThreads = isRemediatedPreview && rem ? rem.threads : analysis.threads;
+  const displayedEdges = isRemediatedPreview && rem ? rem.edges : analysis.edges;
+  const displayedFindings = isRemediatedPreview && rem ? rem.findings : analysis.findings;
+  const displayedCounts = isRemediatedPreview && rem ? rem.counts : analysis.counts;
+  const displayedPrimitives =
+    isRemediatedPreview && rem ? rem.detectedPrimitives : analysis.detectedPrimitives;
+
+  const comparisonSourceCounts = isRemediatedPreview
+    ? analysis.counts
+    : activeBaseline
+    ? activeBaseline.sourceCounts
+    : null;
+
+  const resolvedSourceFindings = useMemo(() => {
+    if (isRemediatedPreview && rem) {
+      return computeResolvedIpcFindings(analysis.findings, rem.findings);
+    }
+    if (activeBaseline) {
+      return computeResolvedIpcFindings(activeBaseline.sourceFindings, analysis.findings);
+    }
+    return [];
+  }, [isRemediatedPreview, rem, activeBaseline, analysis.findings]);
 
   const selectedThread: IpcThreadNode | undefined = useMemo(
-    () => analysis.threads.find((t) => t.id === selectedThreadId) ?? analysis.threads[0],
-    [analysis.threads, selectedThreadId]
+    () => displayedThreads.find((t) => t.id === selectedThreadId) ?? displayedThreads[0],
+    [displayedThreads, selectedThreadId]
   );
 
   const selectedEdge: IpcEdge | undefined = useMemo(
-    () => analysis.edges.find((e) => e.id === selectedEdgeId),
-    [analysis.edges, selectedEdgeId]
+    () => displayedEdges.find((e) => e.id === selectedEdgeId),
+    [displayedEdges, selectedEdgeId]
   );
 
   // Compute SVG layout coordinates for the Thread Priority & IPC Dependency Map
   const svgLayout = useMemo(() => {
     const width = 680;
-    const height = Math.max(360, analysis.threads.length * 88 + 60);
+    const height = Math.max(360, displayedThreads.length * 88 + 60);
     const padTop = 36;
     const usableH = height - 72;
 
-    const nodes = analysis.threads.map((t, idx) => {
+    const nodes = displayedThreads.map((t, idx) => {
       // Position vertically by priority (255 top -> 1 bottom), spaced cleanly to prevent overlap
       const prioRatio = 1 - (t.basePriority - 1) / 254;
       const idealY = padTop + prioRatio * usableH;
       const laneY =
-        analysis.threads.length > 1
-          ? padTop + (idx / (analysis.threads.length - 1)) * usableH
+        displayedThreads.length > 1
+          ? padTop + (idx / (displayedThreads.length - 1)) * usableH
           : padTop + usableH / 2;
       const y = Math.round(idealY * 0.45 + laneY * 0.55);
       // Stagger X slightly across columns for clear IPC routing curves
@@ -66,21 +132,28 @@ export function IpcPriorityModule({
 
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     return { width, height, nodes, nodeMap };
-  }, [analysis.threads]);
+  }, [displayedThreads]);
 
   const {
     critical: criticalCount,
     warning: warningCount,
     info: infoCount,
     total: totalFindings,
-  } = analysis.counts;
+  } = displayedCounts;
 
   const filteredFindings = useMemo(() => {
-    if (severityFilter === 'ALL') return analysis.findings;
-    return analysis.findings.filter((f) => f.severity === severityFilter);
-  }, [analysis.findings, severityFilter]);
+    if (severityFilter === 'ALL') return displayedFindings;
+    return displayedFindings.filter((f) => f.severity === severityFilter);
+  }, [displayedFindings, severityFilter]);
 
   const handleApplyRemediated = () => {
+    setRemediationBaseline({
+      appliedCode: analysis.remediatedCode,
+      sourceCounts: analysis.counts,
+      sourceFindings: analysis.findings,
+    });
+    setHighlightedLine(null);
+    setRemediatedHighlightedLine(null);
     onChangeCode(analysis.remediatedCode);
     setViewMode('editor');
   };
@@ -152,9 +225,9 @@ export function IpcPriorityModule({
                 </p>
               </div>
               <div className="flex items-center gap-3 text-xs text-slate-400 font-mono tabular-nums">
-                <span>{analysis.threads.length} Threads</span>
+                <span>{displayedThreads.length} Threads</span>
                 <span aria-hidden="true">·</span>
-                <span>{analysis.edges.length} IPC Paths</span>
+                <span>{displayedEdges.length} IPC Paths</span>
                 <span aria-hidden="true">·</span>
                 <span className={criticalCount > 0 ? 'text-[#EF4444]' : 'text-[#10B981]'}>
                   {criticalCount} Crit / {warningCount} Warn / {infoCount} Info ({totalFindings} Total)
@@ -230,7 +303,7 @@ export function IpcPriorityModule({
                 </text>
 
                 {/* Edges */}
-                {analysis.edges.map((edge, idx) => {
+                {displayedEdges.map((edge, idx) => {
                   const from = svgLayout.nodeMap.get(edge.fromId);
                   const to = svgLayout.nodeMap.get(edge.toId);
                   if (!from || !to) return null;
@@ -308,7 +381,7 @@ export function IpcPriorityModule({
                   const hasHazard =
                     node.mutexIssues.length > 0 ||
                     node.channelFlags.includes('_NTO_CHF_FIXED_PRIORITY') ||
-                    analysis.edges.some((e) => e.fromId === node.id && e.isBottleneck);
+                    displayedEdges.some((e) => e.fromId === node.id && e.isBottleneck);
 
                   const borderStroke = isSelected
                     ? '#00D4FF'
@@ -453,7 +526,11 @@ export function IpcPriorityModule({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-100">
-                TIMEGUARD IPC & Scheduling Findings ({totalFindings})
+                {isRemediatedPreview
+                  ? `Remaining Findings in Remediated C/C++ (${totalFindings})`
+                  : activeBaseline
+                  ? `Remaining Findings in Applied C/C++ (${totalFindings})`
+                  : `TIMEGUARD IPC & Scheduling Findings (${totalFindings})`}
               </h3>
               <button
                 type="button"
@@ -468,6 +545,43 @@ export function IpcPriorityModule({
                 Ask Gemini Advisor
               </button>
             </div>
+
+            {comparisonSourceCounts && (
+              <div className="bg-[#0D141F] border border-slate-800/90 rounded-lg p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
+                  <span className="text-slate-400">
+                    Original Source: <strong className="text-slate-200">{comparisonSourceCounts.total}</strong> ({comparisonSourceCounts.critical}C/{comparisonSourceCounts.warning}W/{comparisonSourceCounts.info}I)
+                  </span>
+                  <span className="text-[#10B981]">
+                    Resolved: <strong>{resolvedSourceFindings.length}</strong>
+                  </span>
+                  <span className="text-[#00D4FF]">
+                    Remaining: <strong>{totalFindings}</strong> ({criticalCount}C/{warningCount}W/{infoCount}I)
+                  </span>
+                </div>
+                {resolvedSourceFindings.length > 0 && (
+                  <details className="text-[11px] text-slate-400 border-t border-slate-800/70 pt-2">
+                    <summary className="cursor-pointer text-slate-300 hover:text-slate-100 select-none">
+                      View {resolvedSourceFindings.length} resolved original source findings (not active in remediated C/C++)
+                    </summary>
+                    <ul className="mt-2 space-y-1 max-h-40 overflow-y-auto pr-1">
+                      {resolvedSourceFindings.map((f, idx) => (
+                        <li key={`${f.id}-${idx}`} className="flex items-start gap-2">
+                          <span className="font-mono text-[#10B981] shrink-0">[RESOLVED]</span>
+                          <span>
+                            <span className="font-mono text-slate-300">{f.ruleId}</span>: {f.title}
+                            {f.line ? ` (source line ${f.line})` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <p className="text-[11px] text-[#F59E0B] border-t border-slate-800/70 pt-2">
+                  Verification notice: QNX SDP 8.0 target compilation (<code className="text-slate-200">qcc</code>), Neutrino runtime behavior, and hardware/HIL timing remain <strong>NOT VERIFIED</strong>.
+                </p>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D141F] border border-slate-800/90 rounded-md w-fit">
               {(
@@ -497,12 +611,18 @@ export function IpcPriorityModule({
               findings={filteredFindings}
               emptyMessage={
                 severityFilter === 'ALL'
-                  ? 'All MsgSend() calls are bounded with TimerTimeout() and priority inheritance chains are intact.'
+                  ? comparisonSourceCounts
+                    ? 'No unresolved static findings remain in the remediated C/C++ (QNX SDP 8.0 qcc compilation, Neutrino runtime behavior, and HIL timing remain NOT VERIFIED).'
+                    : 'All MsgSend() calls are bounded with TimerTimeout() and priority inheritance chains are intact.'
                   : `No ${severityFilter} findings in this IPC source.`
               }
               onSelectLine={(line) => {
-                setViewMode('editor');
-                setHighlightedLine(line);
+                if (isRemediatedPreview) {
+                  setRemediatedHighlightedLine(line);
+                } else {
+                  setViewMode('editor');
+                  setHighlightedLine(line);
+                }
               }}
             />
           </div>
@@ -556,6 +676,15 @@ export function IpcPriorityModule({
                   Line {highlightedLine} (Clear)
                 </button>
               )}
+              {viewMode === 'remediated' && remediatedHighlightedLine !== null && (
+                <button
+                  type="button"
+                  onClick={() => setRemediatedHighlightedLine(null)}
+                  className="text-xs font-mono text-[#00D4FF] hover:underline cursor-pointer"
+                >
+                  Line {remediatedHighlightedLine} (Clear)
+                </button>
+              )}
             </div>
 
             {viewMode === 'editor' ? (
@@ -589,7 +718,7 @@ export function IpcPriorityModule({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-slate-300">
                       {analysis.remediationSummary.length > 0
-                        ? `${analysis.remediationSummary.length} explainable QNX IPC fixes proposed (verify with qcc & HIL testing)`
+                        ? `${analysis.remediationSummary.length} static QNX IPC changes proposed (target qcc compilation & HIL timing NOT VERIFIED)`
                         : 'No IPC code remediation edits required.'}
                     </span>
                     {analysis.remediationSummary.length > 0 && (
@@ -642,10 +771,22 @@ export function IpcPriorityModule({
               </div>
             ) : (
               <div className="bg-[#060A0F]">
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#10B981]/10 border-b border-[#10B981]/25">
-                  <div className="flex items-center gap-2 text-xs text-[#10B981]">
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b ${
+                    criticalCount > 0 || warningCount > 0
+                      ? 'bg-[#F59E0B]/10 border-[#F59E0B]/25'
+                      : 'bg-[#10B981]/10 border-[#10B981]/25'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 text-xs ${
+                      criticalCount > 0 || warningCount > 0 ? 'text-[#F59E0B]' : 'text-[#10B981]'
+                    }`}
+                  >
                     <ShieldCheck className="w-4 h-4 shrink-0" />
-                    <span>Static QNX IPC Remediation Example (compile &amp; HIL-test with qcc)</span>
+                    <span>
+                      Static QNX IPC Remediation Preview ({criticalCount} Crit · {warningCount} Warn · {infoCount} Info remaining — target qcc compilation, runtime &amp; HIL timing NOT VERIFIED)
+                    </span>
                   </div>
                   {analysis.remediationSummary.length > 0 && (
                     <button
@@ -658,18 +799,44 @@ export function IpcPriorityModule({
                     </button>
                   )}
                 </div>
-                <pre className="p-4 text-xs leading-6 font-mono text-slate-200 max-h-[440px] overflow-auto">
-                  {analysis.remediatedCode}
-                </pre>
+                <div className="flex max-h-[440px] overflow-auto font-mono text-xs leading-6">
+                  <div
+                    aria-hidden="true"
+                    className="py-4 px-3 text-right text-slate-600 select-none border-r border-slate-800/80 bg-[#080D14] tabular-nums"
+                  >
+                    {analysis.remediatedCode.split(/\r?\n/).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className={
+                          remediatedHighlightedLine === idx + 1
+                            ? 'text-[#00D4FF] font-semibold'
+                            : undefined
+                        }
+                      >
+                        {idx + 1}
+                      </div>
+                    ))}
+                  </div>
+                  <pre className="p-4 text-slate-200 whitespace-pre">
+                    {analysis.remediatedCode}
+                  </pre>
+                </div>
               </div>
             )}
           </div>
 
           {/* Detected Neutrino Primitives Table */}
           <div className="bg-[#0D141F] border border-slate-800/90 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800/80">
+            <div className="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-100">
-                Detected Neutrino Kernel & POSIX Primitives
+                Detected Neutrino Kernel & POSIX Primitives{' '}
+                <span className="text-xs font-mono text-[#00D4FF]">
+                  ({isRemediatedPreview
+                    ? 'From Remediated C/C++'
+                    : activeBaseline
+                    ? 'From Applied Remediated C/C++'
+                    : 'From Source C/C++'})
+                </span>
               </h3>
             </div>
             <div className="overflow-x-auto">
@@ -682,7 +849,7 @@ export function IpcPriorityModule({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 font-mono">
-                  {analysis.detectedPrimitives.map((p) => (
+                  {displayedPrimitives.map((p) => (
                     <tr key={p.primitive} className="hover:bg-slate-800/25">
                       <td className="py-2 px-4 text-slate-200">{p.primitive}</td>
                       <td className="py-2 px-4 text-right text-[#00D4FF] tabular-nums">

@@ -65,41 +65,41 @@ libsocket.so`,
       'Distinguish human-authored .secpol policy sources from compiled binary policies (secpolcompile) and replace [uid=0 gid=0] with scoped secpol types.',
     explanation: [
       'Running daemons as [uid=0 gid=0] grants unrestricted root procmgr abilities across the OS. In hardened QNX SDP 8.0 systems, services launch with dedicated non-root UID/GIDs and a secpol type attribute such as [uid=110 gid=110 type=lidar_svc_t].',
-      'Always distinguish the human-authored policy source file (e.g., secpol/lidar_svc.secpol) from the compiled binary policy (/etc/system/secpol/secpol.bin) produced on the build host by secpolcompile -o secpol.bin lidar_svc.secpol.',
+      'Always distinguish the human-authored policy source file (e.g., secpol/lidar_svc.secpol, using lowercase ability keywords like priority and mem_lock rather than C PROCMGR_AID_* macros) from the compiled binary policy (/proc/boot/secpol.bin) produced on the build host by secpolcompile -o secpol.bin lidar_svc.secpol and loaded in QNX 8.0 via secpolpush /proc/boot/secpol.bin.',
       'Policy rules, ability ranges, and channel types below are illustrative placeholders only—exact syntax and allowed operations depend on your full system policy and remain unverified until compiled by secpolcompile and tested on target.',
     ],
     codeSnippet: `# 1) POLICY SOURCE (secpol/lidar_svc.secpol — illustrative unverified template):
+# Uses .secpol lowercase ability names (C code uses PROCMGR_AID_PRIORITY / PROCMGR_AID_MEM_LOCK).
 type lidar_svc_t;
 allow lidar_svc_t self:ability {
-    PROCMGR_AID_PRIORITY:1-220
-    PROCMGR_AID_MEM_LOCK
+    priority:1-220
+    mem_lock
 };
 allow lidar_svc_t slogger2_t:channel connect;
 
 # 2) HOST BUILD STEP (QNX SDP 8.0 secpolcompile):
 # secpolcompile -o build/aarch64le/secpol.bin secpol/lidar_svc.secpol
 
-# 3) TARGET IFS .script & STAGING (consumes COMPILED binary output):
+# 3) TARGET IFS .script & STAGING (pushes COMPILED binary output via secpolpush):
 [+script] .script = {
-    secpol -p /etc/system/secpol/secpol.bin
-    waitfor /proc/secpol 5
+    secpolpush /proc/boot/secpol.bin
     [uid=110 gid=110 type=lidar_svc_t] /proc/boot/lidar_fusion_node &
 }
-[perms=0444] /etc/system/secpol/secpol.bin = build/aarch64le/secpol.bin`,
+[perms=0444] /proc/boot/secpol.bin = build/aarch64le/secpol.bin`,
     placeholdersAndAssumptions: [
       'Placeholders: lidar_svc_t, uid=110/gid=110, and ability list vary per application architecture.',
       'Unverified policy syntax: compile with QNX SDP 8.0 secpolcompile and audit permissive violations before deploying.',
     ],
     checkQuestion:
-      'Why must secpol/lidar_svc.secpol be compiled with secpolcompile before loading secpol -p in .script?',
+      'Why must secpol/lidar_svc.secpol be compiled with secpolcompile before running secpolpush in .script?',
     checkOptions: [
       'procnto-smp directly parses plain-text .secpol files at boot without compilation.',
-      'The target secpol utility loads the binary secpol.bin produced by secpolcompile, whereas .secpol is only the host-side text policy source.',
+      'The target secpolpush utility pushes the compiled binary secpol.bin produced by secpolcompile, whereas .secpol is only the host-side text policy source.',
       'secpolcompile converts C source files into IFS bootstrap binaries.',
     ],
     correctOptionIdx: 1,
     checkFeedback:
-      'Correct. secpol.bin is the compiled binary output consumed at target boot; .secpol is the host-authored text policy source.',
+      'Correct. secpol.bin is the compiled binary output pushed by secpolpush at target boot; .secpol is the host-authored text policy source.',
     workbenchTarget: {
       module: 'ifs',
       presetId: IFS_PRESETS[2].id,
@@ -116,7 +116,7 @@ allow lidar_svc_t slogger2_t:channel connect;
     explanation: [
       'A server calls ChannelCreate(0) and waits in MsgReceive(chid, &msg, sizeof(msg), NULL). A client attaches via ConnectAttach() and sends a synchronous message via MsgSend(). While waiting for MsgReceive(), the client is SEND-blocked; once received by the server, the client transitions to REPLY-blocked until the server calls MsgReply() or MsgError().',
       'During synchronous MsgSend(), QNX Neutrino natively propagates the client thread’s scheduling priority to the receiving server thread (unless _NTO_CHF_FIXED_PRIORITY is set on the channel).',
-      'Every MsgReceive() loop must handle three distinct return ranges: rcvid == -1 (error—inspect errno, retry on EINTR or exit on EBADF), rcvid == 0 (kernel _pulse notification in msg.pulse—never pass rcvid 0 to MsgReply), and rcvid > 0 (client message—every code path must call MsgReply() or MsgError()).',
+      'Every MsgReceive() loop must handle three distinct return ranges: rcvid == -1 (error—inspect errno, retry on EINTR or exit on EBADF), rcvid == 0 (kernel _pulse notification in msg.pulse—never pass rcvid 0 to MsgReply), and rcvid > 0 (client message—every code path must call MsgReply() or MsgError(), checking their return values for -1 if a client timed out or detached).',
     ],
     codeSnippet: `typedef union {
     struct _pulse pulse;
@@ -138,11 +138,11 @@ while (1) {
     }
     // rcvid > 0: client is REPLY-blocked until MsgReply() or MsgError()
     if (!validate_request(&msg.req)) {
-        MsgError(rcvid, EINVAL);
+        if (MsgError(rcvid, EINVAL) == -1) { /* handle ESRCH/timeout */ }
         continue;
     }
     app_resp_t resp = process_request(&msg.req);
-    MsgReply(rcvid, EOK, &resp, sizeof(resp));
+    if (MsgReply(rcvid, EOK, &resp, sizeof(resp)) == -1) { /* handle ESRCH/timeout */ }
 }
 
 // Client thread:
@@ -180,26 +180,32 @@ int rc = MsgSend(coid, &req, sizeof(req), &resp, sizeof(resp)); // SEND -> REPLY
       'TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, ...) is strictly one-shot: it arms a kernel timeout for the single next blocking call on that thread, covering both SEND-blocked and REPLY-blocked phases. Always re-arm it before each critical MsgSend() and check rc == -1 (ETIMEDOUT).',
       'Note: A configured timeout ceiling (e.g., 1.5 ms) is a fault-containment bound, NOT a measured target execution time—real latency and jitter must be verified on QNX target hardware. For high-rate telemetry, enqueue variable payloads into a bounded lock-free SPSC ring buffer and coalesce MsgSendPulse() watermarks (8-bit code + 32-bit value) to prevent pulse queue overflow.',
     ],
-    codeSnippet: `// 1) Mutex initialization with explicit PTHREAD_PRIO_INHERIT:
+    codeSnippet: `// 1) Mutex initialization with explicit PTHREAD_PRIO_INHERIT (check return codes):
 pthread_mutexattr_t attr;
-pthread_mutexattr_init(&attr);
-pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
-pthread_mutex_init(&g_state_lock, &attr);
+if (pthread_mutexattr_init(&attr) == EOK &&
+    pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == EOK) {
+    pthread_mutex_init(&g_state_lock, &attr);
+}
+pthread_mutexattr_destroy(&attr);
 
 // Avoid _NTO_CHF_FIXED_PRIORITY on RT server channels (it disables native PI):
 // int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY); // <-- BREAKS PI!
-int chid = ChannelCreate(0);
+int chid = ChannelCreate(_NTO_CHF_UNBLOCK);
 
 // 2) One-shot TimerTimeout before EACH critical MsgSend (timeout != measured WCET):
 uint64_t timeout_ns = 1500000ULL; // 1.5 ms configured kernel ceiling (verify WCET on target)
-TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &timeout_ns, NULL);
+if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &timeout_ns, NULL) == -1) {
+    enter_safe_fallback(errno);
+}
 int rc = MsgSend(sensor_coid, &req, sizeof(req), &pose, sizeof(pose));
 if (rc == -1) {
     enter_safe_fallback(errno); // Handles ETIMEDOUT or IPC failure
 }
 
 // 3) Telemetry decoupling: bounded SPSC ring buffer + coalesced 32-bit pulse watermark
-if (spsc_ring_push(&g_telem_ring, &pose) == 0 && !atomic_flag_test_and_set(&g_pulse_armed)) {
+if (spsc_ring_push(&g_telem_ring, &pose) != 0) {
+    atomic_fetch_add(&g_telem_drops, 1); // Explicit overflow drop accounting
+} else if (!atomic_flag_test_and_set(&g_pulse_armed)) {
     MsgSendPulse(logger_coid, 15, PULSE_CODE_TELEMETRY, pose.seq_id);
 }`,
     placeholdersAndAssumptions: [

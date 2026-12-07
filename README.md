@@ -12,15 +12,20 @@ QNX-PULSE 8.0 is a host-side QNX SDP 8.0 developer workbench powered by the **TI
 
 - **Frontend SPA (`src/`):** React 19, TypeScript, Tailwind CSS v4, and `lucide-react` rendering a responsive five-module dark engineering console (`#060A0F` / `#0D141F` / `#00D4FF`).
 - **TIMEGUARD Deterministic Engines (`src/engines/`):** Client-side static analyzers and code/CLI generators operating deterministically without external network calls. Global diagnostics aggregate directly from all five modules via `aggregateCombinedFindings()` to guarantee strict ID uniqueness and exact `Critical / Warning / Info / Total` counter parity.
-- **Backend Server (`server.ts`):** Express server (`PORT=3000` by default) that:
-  - Serves Vite middleware in development (`NODE_ENV !== 'production'`) or pre-built static assets from `dist/` in production (`NODE_ENV=production`).
-  - Exposes `GET /api/health` and `POST /api/advisor` so `GEMINI_API_KEY` remains strictly server-side in `process.env` and is never exposed in frontend code or `dist/` bundles.
+- **Backend Server (`server.ts`) & Vercel Serverless API (`api/`):**
+  - `server.ts` runs Express (`PORT=3000` by default) serving Vite middleware in development (`NODE_ENV !== 'production'`) or `dist/` in production (`NODE_ENV=production`), exporting `createServerApp()` and delegating to `api/_advisorCore.ts`.
+  - `api/health.ts` and `api/advisor.ts` (configured via `vercel.json`) provide native Vercel Serverless Functions for `GET /api/health` and `POST /api/advisor` so `GEMINI_API_KEY` remains strictly server-side in `process.env` and never leaks into frontend code or `dist/` bundles.
   - Falls back cleanly to `buildOfflineDeterministicAdvice()` (`src/engines/offlineAdvisor.ts`) when `GEMINI_API_KEY` is unconfigured or offline mode is toggled.
 
 ### Source Layout
 
 ```text
 ├── server.ts                          # Express server, static SPA host, /api/health & /api/advisor proxy
+├── vercel.json                        # Vercel Vite SPA + /api/* serverless routing configuration
+├── api/
+│   ├── _advisorCore.ts                # Shared Gemini API client, JSON parsing & key-redaction core
+│   ├── advisor.ts                     # Vercel Serverless POST /api/advisor endpoint
+│   └── health.ts                      # Vercel Serverless GET /api/health endpoint
 ├── index.html                         # HTML entry & metadata
 ├── src/
 │   ├── App.tsx                        # Cross-module state, lifted Codelab progress, global TIMEGUARD counters
@@ -46,7 +51,7 @@ QNX-PULSE 8.0 is a host-side QNX SDP 8.0 developer workbench powered by the **TI
 │       ├── AdvisorDrawer.tsx          # Slide-over Advisor drawer
 │       └── FindingsList.tsx           # Shared diagnostic finding renderer
 └── tests/
-    └── timeguard.test.ts              # 41 automated unit & cross-module integration tests
+    └── timeguard.test.ts              # 48 automated unit, API & cross-module integration tests
 ```
 
 ---
@@ -120,7 +125,7 @@ curl http://localhost:3000/api/health
 
 ### 5. Run Tests & Type Checking
 ```bash
-npm test            # Runs 41 automated unit & cross-module integration tests
+npm test            # Runs 48 automated unit, API, GNU Make dry-run & integration tests
 npm run lint        # Runs tsc --noEmit
 npm run build       # Builds production Vite bundle to dist/
 ```
@@ -130,7 +135,7 @@ npm run build       # Builds production Vite bundle to dist/
 ## Testing Summary
 
 Latest local verification on **Node.js v22.23.5**:
-- `npm test`: **41/41 passed (`0` failed)**, including live `python3` execution of the generated `qnx_pulse_cli.py` CLI and cross-module diagnostic counter parity tests.
+- `npm test`: **48/48 passed (`0` failed)**, including live `python3` execution of `qnx_pulse_cli.py`, GNU Make `-n` dry-run validation, Express `/api/health` + `/api/advisor` tests, and cross-module diagnostic counter parity tests.
 - `npx tsc --noEmit`: **Passed (`0` errors)**.
 - `npm run build`: **Passed** (`dist/index.html`, CSS, and JS assets generated cleanly).
 

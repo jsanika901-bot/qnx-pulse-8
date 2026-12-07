@@ -132,9 +132,8 @@ libsecpol.so
     display_msg "QNX SDP 8.0 Hardened Production Boot"
     procmgr_symlink ../../proc/boot/libc.so.6 /usr/lib/ldqnx-64.so.2
 
-    # Security policy loaded prior to non-root services
-    secpol -p /etc/system/secpol/secpol.bin
-    waitfor /proc/secpol 5
+    # Security policy pushed prior to non-root services
+    secpolpush /proc/boot/secpol.bin
 
     # Deterministic logging availability before slog2-dependent services
     slogger2 -s 4096k -U 101:101 &
@@ -162,7 +161,7 @@ libsecpol.so
 libslog2.so
 libsocket.so
 
-[perms=0444] /etc/system/secpol/secpol.bin = ./config/secpol.bin
+[perms=0444] /proc/boot/secpol.bin = ./config/secpol.bin
 /proc/boot/lidar_fusion_node = ./build/aarch64le/lidar_fusion_node
 /proc/boot/motion_ctrl_rt = ./build/aarch64le/motion_ctrl_rt
 /proc/boot/telemetry_gw = ./build/aarch64le/telemetry_gw

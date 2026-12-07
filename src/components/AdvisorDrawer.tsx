@@ -1,11 +1,12 @@
 import { X } from 'lucide-react';
-import { AdvisorStructuredResponse } from '../types/qnx';
+import { ActiveTab, AdvisorStructuredResponse } from '../types/qnx';
 import { AdvisorPanel } from './AdvisorPanel';
 
 interface AdvisorDrawerProps {
   open: boolean;
   onClose: () => void;
-  activeFocus: 'ifs' | 'ipc' | 'trace' | 'toolchain';
+  activeFocus: ActiveTab;
+  activeSourceLabel?: string;
   response: AdvisorStructuredResponse | null;
   loading: boolean;
   errorMsg: string | null;
@@ -18,6 +19,7 @@ export function AdvisorDrawer({
   open,
   onClose,
   activeFocus,
+  activeSourceLabel,
   response,
   loading,
   errorMsg,
@@ -42,6 +44,7 @@ export function AdvisorDrawer({
             </h2>
             <p className="text-xs text-slate-400">
               Contextual QNX SDP 8.0 analysis · Active focus: {activeFocus.toUpperCase()}
+              {activeSourceLabel ? ` · ${activeSourceLabel}` : ''}
             </p>
           </div>
           <button
@@ -57,6 +60,7 @@ export function AdvisorDrawer({
         <div className="p-5 overflow-y-auto flex-1">
           <AdvisorPanel
             activeFocus={activeFocus}
+            activeSourceLabel={activeSourceLabel}
             response={response}
             loading={loading}
             errorMsg={errorMsg}

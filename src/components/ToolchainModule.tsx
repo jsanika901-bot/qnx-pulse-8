@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, Info } from 'lucide-react';
 import {
   AdvisorStructuredResponse,
@@ -38,6 +38,34 @@ export function ToolchainModule({
   const [activeArtifact, setActiveArtifact] = useState<ArtifactTab>('makefile');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | DiagnosticSeverity>('ALL');
   const [copied, setCopied] = useState(false);
+  const [sourceFilesText, setSourceFilesText] = useState(
+    (config.sourceFiles ?? ['src/main.c']).join(', ')
+  );
+  const [librariesText, setLibrariesText] = useState(
+    (config.libraries ?? ['secpol', 'slog2']).join(', ')
+  );
+
+  useEffect(() => {
+    const ext = (config.sourceFiles ?? ['src/main.c']).join(', ');
+    const parsedLocal = sourceFilesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parsedLocal.join(', ') !== ext) {
+      setSourceFilesText(ext);
+    }
+  }, [config.sourceFiles]);
+
+  useEffect(() => {
+    const ext = (config.libraries ?? ['secpol', 'slog2']).join(', ');
+    const parsedLocal = librariesText
+      .split(',')
+      .map((l) => l.trim().replace(/^-l/, ''))
+      .filter(Boolean);
+    if (parsedLocal.join(', ') !== ext) {
+      setLibrariesText(ext);
+    }
+  }, [config.libraries]);
 
   const artifacts = useMemo(
     () => ({
@@ -133,107 +161,158 @@ export function ToolchainModule({
       </div>
 
       {/* Configurator Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 bg-[#0D141F] border border-slate-800/90 rounded-lg p-4">
-        <div>
-          <label className="block text-xs text-slate-400 mb-1.5">Target Architecture</label>
-          <select
-            value={config.arch}
-            onChange={(e) => onChangeConfig({ ...config, arch: e.target.value as QnxArch })}
-            className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
-          >
-            <option value="aarch64le">aarch64le (qcc -Vgcc_ntoaarch64le)</option>
-            <option value="x86_64">x86_64 (qcc -Vgcc_ntox86_64)</option>
-          </select>
-        </div>
+      <div className="bg-[#0D141F] border border-slate-800/90 rounded-lg p-4 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Target Architecture</label>
+            <select
+              value={config.arch}
+              onChange={(e) => onChangeConfig({ ...config, arch: e.target.value as QnxArch })}
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            >
+              <option value="aarch64le">aarch64le (qcc -Vgcc_ntoaarch64le)</option>
+              <option value="x86_64">x86_64 (qcc -Vgcc_ntox86_64)</option>
+            </select>
+          </div>
 
-        <div>
-          <label className="block text-xs text-slate-400 mb-1.5">Binary / Node Name</label>
-          <input
-            type="text"
-            value={config.projectName}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                projectName: e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''),
-              })
-            }
-            className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs text-slate-400 mb-1.5">Kernel Variant</label>
-          <select
-            value={config.kernelVariant}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                kernelVariant: e.target.value as ToolchainConfig['kernelVariant'],
-              })
-            }
-            className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
-          >
-            <option value="procnto-smp">procnto-smp (Production)</option>
-            <option value="procnto-smp-instr">procnto-smp-instr (Trace)</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs text-slate-400 mb-1.5">secpol Mode</label>
-          <select
-            value={config.secpolProfile}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                secpolProfile: e.target.value as ToolchainConfig['secpolProfile'],
-              })
-            }
-            className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
-          >
-            <option value="secpol-strict">Strict Enforcement</option>
-            <option value="secpol-permissive-dev">Permissive Learning</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs text-slate-400 mb-1.5">Linking Mode</label>
-          <select
-            value={config.linkMode ?? 'shared'}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                linkMode: e.target.value as ToolchainConfig['linkMode'],
-              })
-            }
-            className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
-          >
-            <option value="shared">Shared (.so dynamic)</option>
-            <option value="mixed">Mixed (.a core + .so sys)</option>
-            <option value="static">Static (-Wl,-Bstatic)</option>
-          </select>
-        </div>
-
-        <div className="flex flex-col justify-end gap-2 pb-0.5">
-          <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Binary / Node Name</label>
             <input
-              type="checkbox"
-              checked={config.enableHardening}
-              onChange={(e) => onChangeConfig({ ...config, enableHardening: e.target.checked })}
-              className="accent-[#00D4FF]"
-            />
-            <span>Stack &amp; Fortify Flags</span>
-          </label>
-          <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={config.protectExistingOutputs ?? true}
+              type="text"
+              value={config.projectName}
               onChange={(e) =>
-                onChangeConfig({ ...config, protectExistingOutputs: e.target.checked })
+                onChangeConfig({
+                  ...config,
+                  projectName: e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''),
+                })
               }
-              className="accent-[#00D4FF]"
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
             />
-            <span>Protect Overwrite (FORCE=1)</span>
-          </label>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Kernel Variant</label>
+            <select
+              value={config.kernelVariant}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  kernelVariant: e.target.value as ToolchainConfig['kernelVariant'],
+                })
+              }
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            >
+              <option value="procnto-smp">procnto-smp (Production)</option>
+              <option value="procnto-smp-instr">procnto-smp-instr (Trace)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">secpol Mode</label>
+            <select
+              value={config.secpolProfile}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  secpolProfile: e.target.value as ToolchainConfig['secpolProfile'],
+                })
+              }
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            >
+              <option value="secpol-strict">Strict Enforcement</option>
+              <option value="secpol-permissive-dev">Permissive Learning</option>
+              <option value="secpol-none">Disabled (No secpol)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Linking Mode</label>
+            <select
+              value={config.linkMode ?? 'shared'}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  linkMode: e.target.value as ToolchainConfig['linkMode'],
+                })
+              }
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            >
+              <option value="shared">Shared (.so dynamic)</option>
+              <option value="mixed">Mixed (.a core + .so sys)</option>
+              <option value="static">Static (-Wl,-Bstatic)</option>
+            </select>
+          </div>
+
+          <div className="flex flex-col justify-end gap-2 pb-0.5">
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={config.enableHardening}
+                onChange={(e) => onChangeConfig({ ...config, enableHardening: e.target.checked })}
+                className="accent-[#00D4FF]"
+              />
+              <span>Stack &amp; Fortify Flags</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={config.protectExistingOutputs ?? true}
+                onChange={(e) =>
+                  onChangeConfig({ ...config, protectExistingOutputs: e.target.checked })
+                }
+                className="accent-[#00D4FF]"
+              />
+              <span>Protect Overwrite (FORCE=1)</span>
+            </label>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-800/70">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">
+              Source Files (comma-separated)
+            </label>
+            <input
+              type="text"
+              value={sourceFilesText}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setSourceFilesText(raw);
+                onChangeConfig({
+                  ...config,
+                  sourceFiles: raw
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                });
+              }}
+              placeholder="src/main.c, lib/ring_buffer.c"
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">
+              Target Libraries (-l names, comma-separated)
+            </label>
+            <input
+              type="text"
+              value={librariesText}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setLibrariesText(raw);
+                onChangeConfig({
+                  ...config,
+                  libraries: raw
+                    .split(',')
+                    .map((l) => l.trim().replace(/^-l/, ''))
+                    .filter(Boolean),
+                });
+              }}
+              placeholder="secpol, slog2, socket"
+              className="w-full px-3 py-2 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 focus:outline-none focus:border-[#00D4FF]"
+            />
+          </div>
         </div>
       </div>
 
@@ -288,6 +367,7 @@ export function ToolchainModule({
         <div className="xl:col-span-5 space-y-6">
           <AdvisorPanel
             activeFocus="toolchain"
+            activeSourceLabel={`${config.projectName || 'qnx_app'} (${config.arch})`}
             response={advisorResponse}
             loading={advisorLoading}
             errorMsg={advisorError}

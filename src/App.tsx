@@ -111,8 +111,47 @@ export default function App() {
   const totalInfo = globalDiagnostics.counts.info;
   const totalDiagnostics = globalDiagnostics.counts.total;
 
-  const advisorFocus: 'ifs' | 'ipc' | 'trace' | 'toolchain' =
-    activeTab === 'codelab' ? 'ifs' : activeTab;
+  const advisorFocus: ActiveTab = activeTab;
+
+  const activeSourceLabel = useMemo(() => {
+    if (activeTab === 'ifs') {
+      const preset = IFS_PRESETS.find((p) => p.id === ifsPresetId);
+      return preset && buildText === preset.content
+        ? preset.name
+        : `Custom .build Buffer (${ifsAnalysis.arch})`;
+    }
+    if (activeTab === 'ipc') {
+      const preset = IPC_PRESETS.find((p) => p.id === ipcPresetId);
+      return preset && ipcCode === preset.code ? preset.name : 'Custom C/C++ Buffer';
+    }
+    if (activeTab === 'trace') {
+      const preset = TRACE_PRESETS.find((p) => p.id === tracePresetId);
+      return preset && traceLogText === preset.logs
+        ? `${preset.name} (deadline=${deadlineMs}ms)`
+        : `Custom Trace Stream (${traceAnalysis.metrics.sampleCount} samples, deadline=${deadlineMs}ms)`;
+    }
+    if (activeTab === 'toolchain') {
+      return `${toolchainConfig.projectName || 'qnx_app'} (${toolchainConfig.arch})`;
+    }
+    const activeLesson = CODELAB_LESSONS[codelabActiveIdx];
+    return activeLesson
+      ? `Lesson ${activeLesson.number}: ${activeLesson.title}`
+      : 'Interactive QNX 8.0 Codelab';
+  }, [
+    activeTab,
+    ifsPresetId,
+    buildText,
+    ifsAnalysis.arch,
+    ipcPresetId,
+    ipcCode,
+    tracePresetId,
+    traceLogText,
+    deadlineMs,
+    traceAnalysis.metrics.sampleCount,
+    toolchainConfig.projectName,
+    toolchainConfig.arch,
+    codelabActiveIdx,
+  ]);
 
   const handleSelectIfsPreset = (presetId: string) => {
     const preset = IFS_PRESETS.find((p) => p.id === presetId);
@@ -143,6 +182,7 @@ export default function App() {
 
     const snapshot = {
       activeFocus: advisorFocus,
+      activeSourceLabel,
       question,
       ifsResult: ifsAnalysis,
       ipcResult: ipcAnalysis,
@@ -157,7 +197,18 @@ export default function App() {
       return;
     }
 
+    const severityRank = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;
+    const topBySeverity = <T extends { severity: 'CRITICAL' | 'WARNING' | 'INFO' }>(
+      arr: T[],
+      limit = 12
+    ) =>
+      [...arr]
+        .sort((a, b) => severityRank[a.severity] - severityRank[b.severity])
+        .slice(0, limit);
+
+    const activeLesson = CODELAB_LESSONS[codelabActiveIdx];
     const compactSummary = {
+      activeSourceLabel,
       ifs: {
         arch: ifsAnalysis.arch,
         kernelVariant: ifsAnalysis.kernelVariant,
@@ -168,7 +219,7 @@ export default function App() {
         heuristicCompressedMiB: Number(ifsAnalysis.compressedEstimatedMiB.toFixed(2)),
         heuristicCompressedMB: Number(ifsAnalysis.compressedEstimatedMB.toFixed(2)),
         counts: ifsAnalysis.counts,
-        findings: ifsAnalysis.findings.slice(0, 6).map((f) => ({
+        findings: topBySeverity(ifsAnalysis.findings, 12).map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,
           line: f.line,
@@ -177,6 +228,7 @@ export default function App() {
         })),
       },
       ipc: {
+        counts: ipcAnalysis.counts,
         threads: ipcAnalysis.threads.map((t) => ({
           name: t.name,
           basePrio: t.basePriority,
@@ -184,7 +236,7 @@ export default function App() {
           policy: t.policy,
           usesTimeout: t.usesTimeout,
         })),
-        findings: ipcAnalysis.findings.slice(0, 6).map((f) => ({
+        findings: topBySeverity(ipcAnalysis.findings, 12).map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,
           line: f.line,
@@ -193,11 +245,13 @@ export default function App() {
         })),
       },
       trace: {
+        counts: traceAnalysis.counts,
         metrics: traceAnalysis.metrics,
         bursts: traceAnalysis.bursts,
-        findings: traceAnalysis.findings.slice(0, 5).map((f) => ({
+        findings: topBySeverity(traceAnalysis.findings, 12).map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,
+          line: f.line,
           title: f.title,
           evidence: f.evidence,
         })),
@@ -207,7 +261,19 @@ export default function App() {
         projectName: toolchainAnalysis.config.projectName,
         linkMode: toolchainAnalysis.config.linkMode,
         counts: toolchainAnalysis.counts,
-        findings: toolchainAnalysis.findings.slice(0, 5).map((f) => ({
+        findings: topBySeverity(toolchainAnalysis.findings, 12).map((f) => ({
+          ruleId: f.ruleId,
+          severity: f.severity,
+          title: f.title,
+          evidence: f.evidence,
+        })),
+      },
+      codelab: {
+        activeLesson: activeLesson
+          ? { id: activeLesson.id, number: activeLesson.number, title: activeLesson.title }
+          : null,
+        counts: codelabAnalysis.counts,
+        findings: topBySeverity(codelabAnalysis.findings, 12).map((f) => ({
           ruleId: f.ruleId,
           severity: f.severity,
           title: f.title,
@@ -227,13 +293,40 @@ export default function App() {
         }),
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let parsed: Record<string, unknown> | null = null;
+      if (rawText) {
+        try {
+          const obj = JSON.parse(rawText);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            parsed = obj as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
+        }
+      }
+
       if (!res.ok) {
-        const errMsg = data?.error || `HTTP ${res.status} from /api/advisor`;
+        const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 120);
+        const errMsg =
+          typeof parsed?.error === 'string' && parsed.error.trim()
+            ? parsed.error
+            : snippet
+            ? `HTTP ${res.status} from /api/advisor (${snippet})`
+            : `HTTP ${res.status} from /api/advisor`;
+        setAdvisorError(errMsg);
+        setAdvisorResponse(buildOfflineDeterministicAdvice(snapshot, errMsg));
+      } else if (
+        !parsed ||
+        typeof parsed.deterministicEvidence !== 'string' ||
+        typeof parsed.engineeringImplication !== 'string' ||
+        typeof parsed.suggestedFix !== 'string'
+      ) {
+        const errMsg = 'Advisor endpoint returned non-JSON or incomplete payload';
         setAdvisorError(errMsg);
         setAdvisorResponse(buildOfflineDeterministicAdvice(snapshot, errMsg));
       } else {
-        setAdvisorResponse(data as AdvisorStructuredResponse);
+        setAdvisorResponse(parsed as unknown as AdvisorStructuredResponse);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Network error calling /api/advisor';
@@ -458,6 +551,7 @@ export default function App() {
         open={advisorOpen}
         onClose={() => setAdvisorOpen(false)}
         activeFocus={advisorFocus}
+        activeSourceLabel={activeSourceLabel}
         response={advisorResponse}
         loading={advisorLoading}
         errorMsg={advisorError}

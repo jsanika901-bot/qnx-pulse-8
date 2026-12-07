@@ -35,6 +35,32 @@ export interface DiffLine {
   content: string;
 }
 
+export interface IfsRemediatedMetrics {
+  arch: QnxArch | 'unknown';
+  kernelVariant: 'procnto-smp' | 'procnto-smp-instr' | 'unknown';
+  hasSlogger2: boolean;
+  hasWaitforSlog2: boolean;
+  hasSlog2Dependency: boolean;
+  hasIoSock: boolean;
+  hasIfUpCheck: boolean;
+  hasSecpol: boolean;
+  compressed: boolean;
+  hostKeeplinkedCount: number;
+  bootstrapKeeplinkedCount?: number;
+  appKeeplinkedCount?: number;
+  unstrippedTargetCount: number;
+  directivesParsedCount: number;
+  findings: DiagnosticFinding[];
+  counts: DiagnosticCounts;
+  footprintBreakdown: FootprintCategory[];
+  totalEstimatedKiB: number;
+  compressedEstimatedKiB: number;
+  compressedEstimatedMiB: number;
+  compressedEstimatedMB: number;
+  rawEstimatedMiB: number;
+  rawEstimatedMB: number;
+}
+
 export interface IfsAnalysisResult {
   arch: QnxArch | 'unknown';
   kernelVariant: 'procnto-smp' | 'procnto-smp-instr' | 'unknown';
@@ -47,6 +73,8 @@ export interface IfsAnalysisResult {
   hasSecpol: boolean;
   compressed: boolean;
   hostKeeplinkedCount: number;
+  bootstrapKeeplinkedCount?: number;
+  appKeeplinkedCount?: number;
   unstrippedTargetCount: number;
   findings: DiagnosticFinding[];
   counts: DiagnosticCounts;
@@ -60,6 +88,7 @@ export interface IfsAnalysisResult {
   remediatedContent: string;
   remediationSummary: string[];
   remediationDiff: DiffLine[];
+  remediatedMetrics?: IfsRemediatedMetrics;
   directivesParsed: {
     line: number;
     directive: string;
@@ -93,21 +122,33 @@ export interface IpcEdge {
   reason?: string;
 }
 
+export interface IpcPrimitiveCount {
+  primitive: string;
+  count: number;
+  lines: number[];
+}
+
+export interface IpcRemediatedMetrics {
+  threads: IpcThreadNode[];
+  edges: IpcEdge[];
+  findings: DiagnosticFinding[];
+  counts: DiagnosticCounts;
+  detectedPrimitives: IpcPrimitiveCount[];
+}
+
 export interface IpcAnalysisResult {
   threads: IpcThreadNode[];
   edges: IpcEdge[];
   findings: DiagnosticFinding[];
   counts: DiagnosticCounts;
-  detectedPrimitives: {
-    primitive: string;
-    count: number;
-    lines: number[];
-  }[];
+  detectedPrimitives: IpcPrimitiveCount[];
   priorityRangeMin: number;
   priorityRangeMax: number;
   remediatedCode: string;
   remediationSummary: string[];
   remediationDiff: DiffLine[];
+  remediatedCounts?: DiagnosticCounts;
+  remediatedMetrics?: IpcRemediatedMetrics;
 }
 
 export type TraceFormatKind =
@@ -143,6 +184,8 @@ export interface TraceEvent {
 export interface TraceBurst {
   id: string;
   kind: 'ipc_block' | 'deadline_burst';
+  state?: 'REPLY-BLOCKED' | 'SEND-BLOCKED';
+  line?: number;
   startMs: number;
   endMs: number;
   count: number;
@@ -190,6 +233,7 @@ export interface TraceAnalysisResult {
     percentileMethod: string;
     jitterDefinition: string;
     replyBlockedCount: number;
+    sendBlockedCount: number;
     deadlineMissCount: number;
     isolatedSpikeCount: number;
     sustainedBurstCount: number;

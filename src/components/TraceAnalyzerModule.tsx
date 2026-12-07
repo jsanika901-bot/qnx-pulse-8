@@ -1,8 +1,160 @@
-import { ChangeEvent, useMemo, useState } from 'react';
-import { Download, Info, RefreshCw, ShieldCheck, Upload, Wand2 } from 'lucide-react';
+import { ChangeEvent, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Download, Info, RefreshCw, ShieldCheck, Upload, Wand2, X } from 'lucide-react';
 import { TRACE_PRESETS } from '../data/presets';
 import { DiagnosticSeverity, TraceAnalysisResult, TraceEvent } from '../types/qnx';
 import { FindingsList } from './FindingsList';
+import { MAX_TRACE_LINES } from '../engines/traceAnalyzer';
+
+export const MAX_UPLOAD_TRACE_BYTES = 2 * 1024 * 1024; // 2 MiB browser upload cap
+export const MAX_UPLOAD_TRACE_LINES = 20_000;
+const MAX_RENDERED_DIFF_LINES = 1000;
+const MAX_RENDERED_EVENTS = 1000;
+
+export function validateTraceUploadFile(fileName: string, byteSize: number): string | null {
+  if (byteSize > MAX_UPLOAD_TRACE_BYTES) {
+    return `Upload rejected: "${fileName}" is ${(byteSize / (1024 * 1024)).toFixed(2)} MiB, exceeding the ${(MAX_UPLOAD_TRACE_BYTES / (1024 * 1024)).toFixed(1)} MiB browser trace upload limit. Slice the capture or run qnx_pulse_cli.py locally.`;
+  }
+  return null;
+}
+
+export function validateTraceTextSize(text: string): string | null {
+  const lineCount = text.split(/\r?\n/).length;
+  if (lineCount > MAX_UPLOAD_TRACE_LINES) {
+    return `Upload rejected: trace contains ${lineCount.toLocaleString()} lines, exceeding the ${MAX_UPLOAD_TRACE_LINES.toLocaleString()} line browser limit (engine hard limit: ${MAX_TRACE_LINES.toLocaleString()}).`;
+  }
+  return null;
+}
+
+export function resolveTraceExportSlug(
+  selectedPresetId: string,
+  logText: string,
+  uploadedFileName: string | null
+): string {
+  const activePreset = TRACE_PRESETS.find((p) => p.id === selectedPresetId);
+  if (activePreset && logText === activePreset.logs) {
+    return activePreset.id;
+  }
+  if (uploadedFileName) {
+    const cleanStem = uploadedFileName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return cleanStem || 'uploaded-trace';
+  }
+  return 'custom-trace';
+}
+
+export function computeTraceChartGeometry(analysis: TraceAnalysisResult) {
+  const width = 880;
+  const height = 260;
+  const padL = 58;
+  const padR = 24;
+  const padT = 24;
+  const padB = 34;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const plotRight = width - padR;
+
+  const validEvents = [...analysis.events]
+    .filter((ev) => ev.hasValidLatency && ev.hasExplicitTimestamp)
+    .sort((a, b) => a.timestampMs - b.timestampMs || a.line - b.line);
+
+  const maxLat = Math.max(
+    analysis.metrics.deadlineThresholdUs * 1.25,
+    analysis.metrics.maxUs * 1.1,
+    1000
+  );
+
+  const minTs =
+    validEvents.length > 0 ? Math.min(...validEvents.map((ev) => ev.timestampMs)) : 0;
+  const rawMaxTs =
+    validEvents.length > 0 ? Math.max(...validEvents.map((ev) => ev.timestampMs)) : 0;
+  const hasTimestampSpan = validEvents.length > 1 && rawMaxTs > minTs;
+  const maxTs = hasTimestampSpan ? rawMaxTs : minTs;
+
+  const toX = (ts: number) =>
+    hasTimestampSpan
+      ? padL + ((ts - minTs) / (maxTs - minTs)) * plotW
+      : padL + plotW / 2;
+  const toY = (latUs: number) => padT + plotH - (latUs / maxLat) * plotH;
+
+  const points = validEvents.map((ev) => ({
+    ev,
+    x: toX(ev.timestampMs),
+    y: toY(ev.latencyUs),
+  }));
+
+  const polyline = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const deadlineY = toY(analysis.metrics.deadlineThresholdUs);
+
+  const minBandW = Math.min(12, plotW);
+  const burstBands = analysis.bursts.map((b) => {
+    const startX = toX(b.startMs);
+    const endX = toX(b.endMs);
+    const rawX1 = Math.min(startX, endX) - 6;
+    const rawX2 = Math.max(startX, endX) + 6;
+    let x1 = Math.max(padL, rawX1);
+    let x2 = Math.min(plotRight, rawX2);
+    if (x2 - x1 < minBandW) {
+      const center = Math.max(
+        padL + minBandW / 2,
+        Math.min(plotRight - minBandW / 2, (startX + endX) / 2)
+      );
+      x1 = Math.max(padL, center - minBandW / 2);
+      x2 = Math.min(plotRight, x1 + minBandW);
+    }
+    return {
+      id: b.id,
+      state: b.state,
+      x: x1,
+      width: Math.max(0, x2 - x1),
+    };
+  });
+
+  return {
+    width,
+    height,
+    padL,
+    padR,
+    padT,
+    padB,
+    plotW,
+    plotH,
+    plotRight,
+    maxLat,
+    minTs,
+    maxTs,
+    hasTimestampSpan,
+    pointCount: validEvents.length,
+    toX,
+    toY,
+    points,
+    polyline,
+    deadlineY,
+    burstBands,
+  };
+}
+
+export function buildTraceReportJsonPayload(
+  analysis: TraceAnalysisResult,
+  exportSlug: string
+) {
+  return {
+    tool: 'QNX-PULSE 8.0 / TIMEGUARD Trace & Log Anomaly Analyzer',
+    disclaimer:
+      'Host static & statistical trace analysis only. Does not represent native QNX .kev binary execution or target hardware timing certification.',
+    sourceSlug: exportSlug,
+    detectedFormat: analysis.detectedFormat,
+    formatLabel: analysis.formatLabel,
+    metrics: analysis.metrics,
+    counts: analysis.counts,
+    bursts: analysis.bursts,
+    malformedRecords: analysis.malformedRecords,
+    findings: analysis.findings,
+    normalizationSummary: analysis.normalizationSummary,
+    remediationExamples: analysis.remediationExamples,
+  };
+}
 
 interface TraceAnalyzerModuleProps {
   logText: string;
@@ -25,19 +177,64 @@ export function TraceAnalyzerModule({
   analysis,
   onAskAdvisor,
 }: TraceAnalyzerModuleProps) {
-  const [stateFilter, setStateFilter] = useState<'ALL' | 'ANOMALY' | 'REPLY-BLOCKED' | 'MUTEX'>('ALL');
+  const [stateFilter, setStateFilter] = useState<'ALL' | 'ANOMALY' | 'REPLY-BLOCKED' | 'SEND-BLOCKED' | 'MUTEX'>('ALL');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | DiagnosticSeverity>('ALL');
   const [logViewMode, setLogViewMode] = useState<'raw' | 'diff' | 'examples'>('raw');
   const [hoveredEvent, setHoveredEvent] = useState<TraceEvent | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Reset stale hoveredEvent whenever input log, preset, or deadline changes
+  useEffect(() => {
+    setHoveredEvent(null);
+  }, [logText, selectedPresetId, deadlineMs]);
+
+  const activeHoveredEvent = useMemo(() => {
+    if (!hoveredEvent) return null;
+    return (
+      analysis.events.find(
+        (ev) =>
+          ev.index === hoveredEvent.index &&
+          ev.line === hoveredEvent.line &&
+          ev.rawLine === hoveredEvent.rawLine
+      ) ?? null
+    );
+  }, [hoveredEvent, analysis.events]);
+
+  const exportSlug = useMemo(
+    () => resolveTraceExportSlug(selectedPresetId, logText, uploadedFileName),
+    [selectedPresetId, logText, uploadedFileName]
+  );
+
+  const burstStartLines = useMemo(
+    () => new Set(analysis.bursts.map((b) => b.line).filter((l): l is number => l !== undefined)),
+    [analysis.bursts]
+  );
 
   const filteredEvents = useMemo(() => {
     return analysis.events.filter((ev) => {
-      if (stateFilter === 'ANOMALY') return ev.isDeadlineMiss || ev.isReplyBlockedBurst;
+      if (stateFilter === 'ANOMALY') {
+        return (
+          ev.isDeadlineMiss ||
+          ev.isReplyBlockedBurst ||
+          (ev.state === 'SEND-BLOCKED' &&
+            analysis.bursts.some(
+              (b) =>
+                b.state === 'SEND-BLOCKED' &&
+                ev.hasExplicitTimestamp &&
+                ev.timestampMs >= b.startMs &&
+                ev.timestampMs <= b.endMs &&
+                ev.process === b.process
+            )) ||
+          burstStartLines.has(ev.line)
+        );
+      }
       if (stateFilter === 'REPLY-BLOCKED') return ev.state === 'REPLY-BLOCKED';
+      if (stateFilter === 'SEND-BLOCKED') return ev.state === 'SEND-BLOCKED';
       if (stateFilter === 'MUTEX') return ev.state === 'MUTEX' || ev.state === 'CONDVAR';
       return true;
     });
-  }, [analysis.events, stateFilter]);
+  }, [analysis.events, analysis.bursts, burstStartLines, stateFilter]);
 
   const filteredFindings = useMemo(() => {
     if (severityFilter === 'ALL') return analysis.findings;
@@ -46,10 +243,25 @@ export function TraceAnalyzerModule({
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    onChangeLogText(text);
     e.target.value = '';
+    if (!file) return;
+
+    const sizeErr = validateTraceUploadFile(file.name, file.size);
+    if (sizeErr) {
+      setUploadError(sizeErr);
+      return;
+    }
+
+    const text = await file.text();
+    const lineErr = validateTraceTextSize(text);
+    if (lineErr) {
+      setUploadError(lineErr);
+      return;
+    }
+
+    setUploadError(null);
+    setUploadedFileName(file.name);
+    onChangeLogText(text);
   };
 
   const handleDownloadNormalized = () => {
@@ -57,7 +269,7 @@ export function TraceAnalyzerModule({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `timeguard-normalized-${selectedPresetId || 'trace'}.log`;
+    a.download = `timeguard-normalized-${exportSlug}.log`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -65,92 +277,43 @@ export function TraceAnalyzerModule({
   };
 
   const handleExportReportJson = () => {
-    const payload = {
-      tool: 'QNX-PULSE 8.0 / TIMEGUARD Trace & Log Anomaly Analyzer',
-      disclaimer:
-        'Host static & statistical trace analysis only. Does not represent native QNX .kev binary execution or target hardware timing certification.',
-      detectedFormat: analysis.detectedFormat,
-      formatLabel: analysis.formatLabel,
-      metrics: analysis.metrics,
-      counts: analysis.counts,
-      bursts: analysis.bursts,
-      malformedRecords: analysis.malformedRecords,
-      findings: analysis.findings,
-    };
+    const payload = buildTraceReportJsonPayload(analysis, exportSlug);
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `timeguard-trace-report-${selectedPresetId || 'trace'}.json`;
+    a.download = `timeguard-trace-report-${exportSlug}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // Chart Geometry (sorted chronologically across valid-latency events to guard against out-of-order inputs)
-  const chart = useMemo(() => {
-    const width = 880;
-    const height = 260;
-    const padL = 58;
-    const padR = 24;
-    const padT = 24;
-    const padB = 34;
-    const plotW = width - padL - padR;
-    const plotH = height - padT - padB;
-
-    const validEvents = [...analysis.events]
-      .filter((ev) => ev.hasValidLatency)
-      .sort((a, b) => a.timestampMs - b.timestampMs || a.line - b.line);
-
-    const maxLat = Math.max(
-      analysis.metrics.deadlineThresholdUs * 1.25,
-      analysis.metrics.maxUs * 1.1,
-      1000
-    );
-
-    const minTs =
-      validEvents.length > 0 ? Math.min(...validEvents.map((ev) => ev.timestampMs)) : 0;
-    const rawMaxTs =
-      validEvents.length > 0 ? Math.max(...validEvents.map((ev) => ev.timestampMs)) : 10;
-    const maxTs = validEvents.length > 1 ? Math.max(rawMaxTs, minTs + 1) : minTs + 10;
-
-    const toX = (ts: number) => padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
-    const toY = (latUs: number) => padT + plotH - (latUs / maxLat) * plotH;
-
-    const points = validEvents.map((ev) => ({
-      ev,
-      x: toX(ev.timestampMs),
-      y: toY(ev.latencyUs),
-    }));
-
-    const polyline = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const deadlineY = toY(analysis.metrics.deadlineThresholdUs);
-
-    return {
-      width,
-      height,
-      padL,
-      padR,
-      padT,
-      padB,
-      plotW,
-      plotH,
-      maxLat,
-      minTs,
-      maxTs,
-      toX,
-      toY,
-      points,
-      polyline,
-      deadlineY,
-    };
-  }, [analysis]);
+  // Chart Geometry (explicit-timestamp valid-latency events, sorted chronologically)
+  const chart = useMemo(() => computeTraceChartGeometry(analysis), [analysis]);
 
   const { metrics } = analysis;
   const { critical, warning, info, total } = analysis.counts;
+  const deadlineMsFormatted =
+    metrics.deadlineThresholdUs >= 10
+      ? (metrics.deadlineThresholdUs / 1000).toFixed(2)
+      : (metrics.deadlineThresholdUs / 1000).toFixed(4);
+
+  const visibleEvents = filteredEvents.slice(0, MAX_RENDERED_EVENTS);
+  const visibleDiff = analysis.normalizationDiff.slice(0, MAX_RENDERED_DIFF_LINES);
+
+  const buildAdvisorQuestion = () => {
+    if (analysis.detectedFormat === 'native_kev_binary') {
+      return 'Explain why binary .kev captures require QNX SDP 8.0 traceprinter decoding and how to export normalized timing records safely.';
+    }
+    if (analysis.findings.length === 0) {
+      return 'Review this nominal QNX-PULSE trace stream and explain what still remains unverified until target hardware tracelogger profiling.';
+    }
+    const rules = Array.from(new Set(analysis.findings.map((f) => f.ruleId))).join(', ');
+    return `Diagnose the root cause and target QNX SDP 8.0 remediation steps for detected findings (${rules}) with P99=${(metrics.p99Us / 1000).toFixed(2)}ms vs ${deadlineMsFormatted}ms deadline.`;
+  };
 
   return (
     <div className="space-y-6">
@@ -167,12 +330,16 @@ export function TraceAnalyzerModule({
 
         <div className="flex flex-wrap items-center gap-2">
           {TRACE_PRESETS.map((preset) => {
-            const active = selectedPresetId === preset.id;
+            const active = selectedPresetId === preset.id && !uploadedFileName;
             return (
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => onSelectPreset(preset.id)}
+                onClick={() => {
+                  setUploadedFileName(null);
+                  setUploadError(null);
+                  onSelectPreset(preset.id);
+                }}
                 className={`px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#00D4FF]/15 text-[#00D4FF] border-[#00D4FF]/50'
@@ -205,6 +372,27 @@ export function TraceAnalyzerModule({
           </button>
         </div>
       </div>
+
+      {/* Upload Guard Error Banner */}
+      {uploadError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 px-4 py-3 bg-[#EF4444]/10 border border-[#EF4444]/40 rounded-lg text-xs text-[#FCA5A5]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />
+            <span>{uploadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadError(null)}
+            aria-label="Dismiss upload error"
+            className="text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Format Provenance & Mathematical Definition Banner */}
       <div className="flex items-start gap-3 px-4 py-3 bg-[#0D141F] border border-slate-800/90 rounded-lg text-xs text-slate-300">
@@ -299,7 +487,7 @@ export function TraceAnalyzerModule({
             </span>
           </p>
           <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-            {metrics.replyBlockedCount} REPLY-BLK · {metrics.malformedCount} bad
+            {metrics.replyBlockedCount} REPLY · {metrics.sendBlockedCount} SEND-BLK · {metrics.malformedCount} bad
           </p>
         </div>
       </div>
@@ -312,7 +500,12 @@ export function TraceAnalyzerModule({
               Latency & Jitter Anomaly Timeline
             </h3>
             <p className="text-xs text-slate-400">
-              Shaded crimson spans mark <code className="text-slate-300">REPLY-BLOCKED</code> bursts; dashed horizontal threshold marks configured deadline budget.
+              Shaded crimson/orange spans mark <code className="text-slate-300">REPLY-BLOCKED</code> / <code className="text-slate-300">SEND-BLOCKED</code> bursts; dashed horizontal threshold marks configured deadline budget.
+              {metrics.missingTimestampCount > 0 && (
+                <span className="text-[#F59E0B] ml-1.5">
+                  ({metrics.missingTimestampCount} missing-timestamp record{metrics.missingTimestampCount > 1 ? 's' : ''} excluded from timeline)
+                </span>
+              )}
             </p>
           </div>
 
@@ -321,15 +514,17 @@ export function TraceAnalyzerModule({
               <span>Deadline (ms):</span>
               <input
                 type="number"
-                step="0.25"
-                min="0.25"
-                max="50"
+                step="any"
+                min="0.001"
+                max="1000"
                 value={deadlineMs}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  if (!Number.isNaN(val) && val > 0) onChangeDeadlineMs(val);
+                  if (Number.isFinite(val) && val > 0 && Math.round(val * 1_000_000) >= 1) {
+                    onChangeDeadlineMs(val);
+                  }
                 }}
-                className="w-20 px-2.5 py-1 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#00D4FF]"
+                className="w-24 px-2.5 py-1 bg-[#060A0F] border border-slate-700 rounded text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#00D4FF]"
               />
             </label>
           </div>
@@ -338,7 +533,7 @@ export function TraceAnalyzerModule({
         <div className="p-4 bg-[#060A0F] overflow-x-auto">
           {chart.points.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              No valid latency samples parsed. Paste a structured QNX-PULSE trace stream below or select a preset.
+              No valid timestamped latency samples parsed. Paste a structured QNX-PULSE trace stream below or select a preset.
             </div>
           ) : (
             <svg
@@ -356,7 +551,7 @@ export function TraceAnalyzerModule({
                     <line
                       x1={chart.padL}
                       y1={y}
-                      x2={chart.width - chart.padR}
+                      x2={chart.plotRight}
                       y2={y}
                       stroke="#162030"
                       strokeWidth="1"
@@ -375,42 +570,38 @@ export function TraceAnalyzerModule({
                 );
               })}
 
-              {/* Burst Highlight Bands */}
-              {analysis.bursts.map((b) => {
-                const x1 = Math.max(chart.padL, chart.toX(b.startMs) - 6);
-                const x2 = Math.min(chart.width - chart.padR, chart.toX(b.endMs) + 6);
-                return (
-                  <rect
-                    key={b.id}
-                    x={x1}
-                    y={chart.padT}
-                    width={Math.max(12, x2 - x1)}
-                    height={chart.plotH}
-                    fill="#EF4444"
-                    fillOpacity="0.14"
-                  />
-                );
-              })}
+              {/* Clamped Burst Highlight Bands */}
+              {chart.burstBands.map((b) => (
+                <rect
+                  key={b.id}
+                  x={b.x}
+                  y={chart.padT}
+                  width={b.width}
+                  height={chart.plotH}
+                  fill={b.state === 'SEND-BLOCKED' ? '#FB923C' : '#EF4444'}
+                  fillOpacity="0.14"
+                />
+              ))}
 
               {/* Deadline Threshold Line */}
               <line
                 x1={chart.padL}
                 y1={chart.deadlineY}
-                x2={chart.width - chart.padR}
+                x2={chart.plotRight}
                 y2={chart.deadlineY}
                 stroke="#EF4444"
                 strokeWidth="1.5"
                 strokeDasharray="6 4"
               />
               <text
-                x={chart.width - chart.padR}
+                x={chart.plotRight}
                 y={chart.deadlineY - 6}
                 textAnchor="end"
                 fill="#EF4444"
                 fontSize="10"
                 fontFamily="JetBrains Mono, monospace"
               >
-                Deadline {(metrics.deadlineThresholdUs / 1000).toFixed(2)}ms
+                Deadline {deadlineMsFormatted}ms
               </text>
 
               {/* Latency Polyline */}
@@ -423,9 +614,13 @@ export function TraceAnalyzerModule({
 
               {/* Sample Dots */}
               {chart.points.map(({ ev, x, y }) => {
-                const isActive = hoveredEvent?.index === ev.index;
+                const isActive = activeHoveredEvent?.index === ev.index;
                 const fill =
-                  ev.state === 'REPLY-BLOCKED' || ev.isDeadlineMiss
+                  ev.state === 'REPLY-BLOCKED'
+                    ? '#EF4444'
+                    : ev.state === 'SEND-BLOCKED'
+                    ? '#FB923C'
+                    : ev.isDeadlineMiss
                     ? '#EF4444'
                     : ev.state === 'MUTEX' || ev.state === 'CONDVAR'
                     ? '#F59E0B'
@@ -446,63 +641,80 @@ export function TraceAnalyzerModule({
                 );
               })}
 
-              {/* X-axis endpoints */}
-              <text
-                x={chart.padL}
-                y={chart.height - 8}
-                fill="#64748B"
-                fontSize="10"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {chart.minTs.toFixed(2)}ms
-              </text>
-              <text
-                x={chart.width - chart.padR}
-                y={chart.height - 8}
-                textAnchor="end"
-                fill="#64748B"
-                fontSize="10"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {chart.maxTs.toFixed(2)}ms
-              </text>
+              {/* X-axis endpoints (honest labels without synthetic offset for identical timestamps) */}
+              {chart.hasTimestampSpan ? (
+                <>
+                  <text
+                    x={chart.padL}
+                    y={chart.height - 8}
+                    fill="#64748B"
+                    fontSize="10"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {chart.minTs.toFixed(2)}ms
+                  </text>
+                  <text
+                    x={chart.plotRight}
+                    y={chart.height - 8}
+                    textAnchor="end"
+                    fill="#64748B"
+                    fontSize="10"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {chart.maxTs.toFixed(2)}ms
+                  </text>
+                </>
+              ) : (
+                <text
+                  x={chart.padL + chart.plotW / 2}
+                  y={chart.height - 8}
+                  textAnchor="middle"
+                  fill="#64748B"
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {chart.minTs.toFixed(2)}ms ({chart.pointCount === 1 ? 'single sample' : 'identical timestamps'})
+                </text>
+              )}
             </svg>
           )}
         </div>
 
         {/* Hovered Event Readout Bar */}
         <div className="px-4 py-2.5 border-t border-slate-800/80 bg-[#0D141F] text-xs font-mono text-slate-300 flex flex-wrap items-center justify-between gap-2">
-          {hoveredEvent ? (
+          {activeHoveredEvent ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[#00D4FF] tabular-nums">{hoveredEvent.timestampLabel}</span>
+                <span className="text-[#00D4FF] tabular-nums">{activeHoveredEvent.timestampLabel}</span>
                 <span className="text-slate-600">·</span>
-                <span>CPU{hoveredEvent.cpu}</span>
+                <span>CPU{activeHoveredEvent.cpu}</span>
                 <span className="text-slate-600">·</span>
-                <span className="text-slate-100">{hoveredEvent.process}</span>
+                <span className="text-slate-100">{activeHoveredEvent.process}</span>
                 <span className="text-slate-600">·</span>
-                <span>Prio {hoveredEvent.priority}</span>
+                <span>Prio {activeHoveredEvent.priority}</span>
                 <span className="text-slate-600">·</span>
                 <span
                   className={
-                    hoveredEvent.state === 'REPLY-BLOCKED'
+                    activeHoveredEvent.state === 'REPLY-BLOCKED'
                       ? 'text-[#EF4444]'
-                      : hoveredEvent.state === 'MUTEX' || hoveredEvent.state === 'CONDVAR'
+                      : activeHoveredEvent.state === 'SEND-BLOCKED'
+                      ? 'text-[#FB923C]'
+                      : activeHoveredEvent.state === 'MUTEX' || activeHoveredEvent.state === 'CONDVAR'
                       ? 'text-[#F59E0B]'
                       : 'text-[#10B981]'
                   }
                 >
-                  {hoveredEvent.state}
+                  {activeHoveredEvent.state}
                 </span>
-                {hoveredEvent.target && (
+                {activeHoveredEvent.target && (
                   <>
                     <span className="text-slate-600">·</span>
-                    <span className="text-slate-400">target={hoveredEvent.target}</span>
+                    <span className="text-slate-400">target={activeHoveredEvent.target}</span>
                   </>
                 )}
               </div>
               <span className="font-semibold text-slate-100 tabular-nums">
-                lat={hoveredEvent.latencyUs} us ({(hoveredEvent.latencyUs / 1000).toFixed(2)} ms)
+                lat={activeHoveredEvent.latencyUs} us ({(activeHoveredEvent.latencyUs / 1000).toFixed(2)} ms)
               </span>
             </>
           ) : (
@@ -523,7 +735,7 @@ export function TraceAnalyzerModule({
                 Captured Events ({filteredEvents.length})
               </h3>
               <div className="flex items-center gap-1 p-1 bg-[#060A0F] rounded border border-slate-800">
-                {(['ALL', 'ANOMALY', 'REPLY-BLOCKED', 'MUTEX'] as const).map((f) => (
+                {(['ALL', 'ANOMALY', 'REPLY-BLOCKED', 'SEND-BLOCKED', 'MUTEX'] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -540,6 +752,12 @@ export function TraceAnalyzerModule({
               </div>
             </div>
 
+            {filteredEvents.length > MAX_RENDERED_EVENTS && (
+              <div className="px-4 py-2 bg-[#060A0F] border-b border-slate-800 text-[11px] text-[#F59E0B]">
+                Displaying first {MAX_RENDERED_EVENTS.toLocaleString()} of {filteredEvents.length.toLocaleString()} captured events to keep browser scrolling responsive.
+              </div>
+            )}
+
             <div className="max-h-[360px] overflow-auto">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-[#0D141F] border-b border-slate-800 text-slate-400">
@@ -553,7 +771,7 @@ export function TraceAnalyzerModule({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 font-mono">
-                  {filteredEvents.map((ev) => (
+                  {visibleEvents.map((ev) => (
                     <tr
                       key={ev.index}
                       onClick={() => setHoveredEvent(ev)}
@@ -565,6 +783,8 @@ export function TraceAnalyzerModule({
                         className={`py-2 px-3 font-medium ${
                           ev.state === 'REPLY-BLOCKED'
                             ? 'text-[#EF4444]'
+                            : ev.state === 'SEND-BLOCKED'
+                            ? 'text-[#FB923C]'
                             : ev.state === 'MUTEX' || ev.state === 'CONDVAR'
                             ? 'text-[#F59E0B]'
                             : 'text-[#10B981]'
@@ -642,7 +862,10 @@ export function TraceAnalyzerModule({
             {logViewMode === 'raw' ? (
               <textarea
                 value={logText}
-                onChange={(e) => onChangeLogText(e.target.value)}
+                onChange={(e) => {
+                  setUploadError(null);
+                  onChangeLogText(e.target.value);
+                }}
                 spellCheck={false}
                 aria-label="Raw QNX trace log input"
                 className="code-editor w-full h-56 p-4 bg-[#060A0F] text-xs leading-6 text-slate-200 focus:outline-none resize-y font-mono whitespace-pre overflow-x-auto"
@@ -680,9 +903,14 @@ export function TraceAnalyzerModule({
                       ))}
                     </ul>
                   )}
+                  {analysis.normalizationDiff.length > MAX_RENDERED_DIFF_LINES && (
+                    <p className="text-[11px] text-[#F59E0B] border-t border-slate-800/70 pt-2">
+                      Previewing first {MAX_RENDERED_DIFF_LINES.toLocaleString()} of {analysis.normalizationDiff.length.toLocaleString()} diff lines; use &ldquo;Download Normalized .log&rdquo; for the complete output.
+                    </p>
+                  )}
                 </div>
                 <div className="max-h-60 overflow-auto font-mono text-xs leading-6">
-                  {analysis.normalizationDiff.map((d, idx) => (
+                  {visibleDiff.map((d, idx) => (
                     <div
                       key={idx}
                       className={`flex px-3 ${
@@ -749,11 +977,7 @@ export function TraceAnalyzerModule({
             </h3>
             <button
               type="button"
-              onClick={() =>
-                onAskAdvisor(
-                  'Diagnose the root cause of REPLY-BLOCKED bursts, isolated latency spikes, and P99 tail latency in this QNX trace stream.'
-                )
-              }
+              onClick={() => onAskAdvisor(buildAdvisorQuestion())}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#00D4FF] hover:underline cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5" />

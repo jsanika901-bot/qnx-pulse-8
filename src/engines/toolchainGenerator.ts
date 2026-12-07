@@ -129,6 +129,7 @@ error:
     : `-O2 -Wall -Wextra`;
   const hardenLdFlags = cfg.enableHardening ? '-Wl,-z,relro,-z,now' : '';
 
+  const usesSecpol = cfg.secpolProfile !== 'secpol-none';
   let linkNotes = '';
   let linkCmd = '';
   if (cfg.linkMode === 'static') {
@@ -136,7 +137,7 @@ error:
     linkCmd = `\t$(CC) $(OBJS) -Wl,-Bstatic $(LDFLAGS) -Wl,-Bdynamic -o "$@"`;
   } else if (cfg.linkMode === 'mixed') {
     linkNotes = `# Mixed linking mode: links project static archive (.a) statically while keeping QNX system shared objects (.so) dynamic`;
-    linkCmd = `\t$(AR) rcs "$(BUILD_DIR)/lib$(TARGET)_core.a" $(OBJS)\n\t$(CC) $(OBJS) -Wl,-Bstatic -L"$(BUILD_DIR)" -Wl,-Bdynamic $(LDFLAGS) -o "$@"`;
+    linkCmd = `\t$(AR) rcs "$(BUILD_DIR)/lib$(TARGET)_core.a" $(OBJS)\n\t$(CC) $(OBJS) -Wl,-Bstatic -L"$(BUILD_DIR)" -l$(TARGET)_core -Wl,-Bdynamic $(LDFLAGS) -o "$@"`;
   } else {
     linkNotes = `# Shared (dynamic) linking mode (QNX SDP 8.0 recommended default against libc.so / libsecpol.so / libslog2.so)`;
     linkCmd = `\t$(CC) $(OBJS) $(LDFLAGS) -o "$@"`;
@@ -180,16 +181,20 @@ CFLAGS  := ${spec.archFlags} ${secFlags} -MMD -MP -D_QNX_SOURCE
 ${linkNotes}
 LDFLAGS := ${[ldLibFlags, hardenLdFlags].filter(Boolean).join(' ')}
 
-SRCS := ${srcListFormatted}
-OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(notdir $(SRCS)))
-DEPS := $(OBJS:.o=.d)
+SRCS     := ${srcListFormatted}
+OBJS     := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(notdir $(SRCS)))
+DEPS     := $(OBJS:.o=.d)
+PIC_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj-pic/%.o,$(notdir $(SRCS)))
+PIC_DEPS := $(PIC_OBJS:.o=.d)
+
+vpath %.c $(sort $(dir $(SRCS)))
 
 # Search QNX target sysroot & current project root cleanly (avoids broken -r doubled paths)
 export MKIFS_PATH := $(QNX_TARGET)/$(ARCH)/boot/sys:$(QNX_TARGET)/$(ARCH)/lib:$(QNX_TARGET)/$(ARCH)/lib/dll:$(QNX_TARGET)/$(ARCH)/bin:$(QNX_TARGET)/$(ARCH)/sbin:.
 
 .PHONY: all check-env check-sources secpol ifs shared-lib static-lib preview clean-preview clean
 
-all: check-env check-sources "$(TARGET_ELF)" secpol ifs
+all: check-env check-sources $(TARGET_ELF) ${usesSecpol ? 'secpol ' : ''}ifs
 
 check-env:
 \t@if [ -z "$(QNX_TARGET)" ] || [ -z "$(QNX_HOST)" ]; then \\
@@ -198,26 +203,32 @@ check-env:
 \tfi
 
 check-sources:
-\t@for f in $(SRCS) "$(BUILDFILE)" "$(SECPOL_SRC)"; do \\
+\t@for f in $(SRCS) "$(BUILDFILE)"${usesSecpol ? ' "$(SECPOL_SRC)"' : ''}; do \\
 \t  if [ ! -f "$$f" ]; then echo "ERROR: Missing required input file: $$f" >&2; exit 1; fi; \\
 \tdone
 
 $(BUILD_DIR)/obj:
 \t@mkdir -p "$(BUILD_DIR)/obj"
 
-$(BUILD_DIR)/obj/%.o: src/%.c | $(BUILD_DIR)/obj
+$(BUILD_DIR)/obj-pic:
+\t@mkdir -p "$(BUILD_DIR)/obj-pic"
+
+$(BUILD_DIR)/obj/%.o: %.c | $(BUILD_DIR)/obj
 \t$(CC) $(CFLAGS) -c "$<" -o "$@"
+
+$(BUILD_DIR)/obj-pic/%.o: %.c | $(BUILD_DIR)/obj-pic
+\t$(CC) $(CFLAGS) -fPIC -c "$<" -o "$@"
 
 # Preserves unstripped host ELF ($(TARGET_ELF)) for gdb/Momentics debugging;
 # produces separate $(TARGET_STRIPPED) artifact rather than stripping in-place.
-"$(TARGET_ELF)": $(OBJS) | $(BUILD_DIR)/obj
+$(TARGET_ELF): $(OBJS) | $(BUILD_DIR)/obj
 ${overwriteGuard('target ELF')}
 ${linkCmd}
 \t$(STRIP) --strip-unneeded -o "$(TARGET_STRIPPED)" "$@"
 
-# Optional shared library (.so) vs static archive (.a) target examples
-shared-lib: check-env $(OBJS)
-\t$(CC) -shared -fPIC $(OBJS) -o "$(BUILD_DIR)/lib$(TARGET).so.1"
+# Optional shared library (.so with -fPIC objects) vs static archive (.a) target examples
+shared-lib: check-env $(PIC_OBJS)
+\t$(CC) -shared -fPIC $(PIC_OBJS) -o "$(BUILD_DIR)/lib$(TARGET).so.1"
 
 static-lib: check-env $(OBJS)
 \t$(AR) rcs "$(BUILD_DIR)/lib$(TARGET).a" $(OBJS)
@@ -229,7 +240,7 @@ secpol: check-env | $(BUILD_DIR)/obj
 \t$(SECPOLC) -o "$(SECPOL_BIN)" "$(SECPOL_SRC)"
 
 # mkifs reads relative host paths (build/$(ARCH)/...) from project root via MKIFS_PATH
-ifs: check-env "$(TARGET_ELF)" secpol
+ifs: check-env $(TARGET_ELF)${usesSecpol ? ' secpol' : ''}
 \t@if [ ! -f "$(BUILDFILE)" ]; then echo "ERROR: Missing IFS buildfile $(BUILDFILE)" >&2; exit 1; fi
 \t@if [ -e "$(IFS_BIN)" ] && [ "$(FORCE)" != "1" ]; then echo "Refusing to overwrite $(IFS_BIN) (use FORCE=1)."; exit 1; fi
 \t$(MKIFS) -v "$(BUILDFILE)" "$(IFS_BIN)"
@@ -251,7 +262,7 @@ clean:
 \tfi
 \trm -rf "$(BUILD_DIR)"
 
--include $(DEPS)
+-include $(DEPS) $(PIC_DEPS)
 `;
 }
 
@@ -273,7 +284,7 @@ export function generateBuildTemplate(rawCfg: ToolchainConfig): string {
 
   const secpolType = `${safeProj.replace(/[^a-zA-Z0-9_]/g, '_')}_t`;
   const usesSlog2 = cfg.libraries.includes('slog2');
-  const usesSecpol = cfg.libraries.includes('secpol') || cfg.secpolProfile === 'secpol-strict';
+  const usesSecpol = cfg.secpolProfile !== 'secpol-none';
   const sharedLibs = Array.from(
     new Set(['libc.so', ...cfg.libraries.map((l) => `lib${l}.so`)])
   );
@@ -298,8 +309,7 @@ ${kernelLine}
 ${
   usesSecpol
     ? `
-    secpol -p /etc/system/secpol/secpol.bin
-    waitfor /proc/secpol 5`
+    secpolpush /proc/boot/secpol.bin`
     : ''
 }${
     usesSlog2
@@ -310,15 +320,14 @@ ${
       : ''
   }
 
-    [uid=110 gid=110 type=${secpolType}] /proc/boot/${safeProj} &
+    [uid=110 gid=110${usesSecpol ? ` type=${secpolType}` : ''}] /proc/boot/${safeProj} &
 }
 
 # Target runtime shared libraries (matches Makefile LDFLAGS)
 ${sharedLibs.join('\n')}
 
 # Host staging paths matching Makefile outputs (mkifs strips executables by default)
-[perms=0444] /etc/system/secpol/secpol.bin = ${q(paths.secpolBinary)}
-/proc/boot/${safeProj} = ${q(paths.targetBinary)}
+${usesSecpol ? `[perms=0444] /proc/boot/secpol.bin = ${q(paths.secpolBinary)}\n` : ''}/proc/boot/${safeProj} = ${q(paths.targetBinary)}
 ${usesSlog2 ? '/proc/boot/slogger2 = slogger2\n' : ''}`;
 }
 
@@ -330,12 +339,16 @@ export function generateSecpolSnippet(rawCfg: ToolchainConfig): string {
   const modeRule =
     cfg.secpolProfile === 'secpol-strict'
       ? `# Strict enforcement profile: unlisted procmgr abilities and channel connects are denied`
+      : cfg.secpolProfile === 'secpol-none'
+      ? `# secpol disabled in profile (secpol-none); file retained only as unverified reference`
       : `# Permissive learning profile: logs policy violations (DO NOT ship in production)`;
 
   return `# QNX SDP 8.0 secpol Policy SOURCE — ${safeProj}
 # STATUS: UNVERIFIED TEMPLATE — illustrative policy rules; validate syntax/abilities with secpolcompile on QNX SDP 8.0
 # File: ${paths.secpolSource}  (human-authored text policy source)
 # Compiled binary output: ${paths.secpolBinary}
+#
+# Note: .secpol syntax uses lowercase ability names (e.g., priority, mem_lock), whereas C code uses PROCMGR_AID_* constants.
 #
 # Safe compile preview (requires QNX SDP 8.0 secpolcompile; refuses silent overwrite):
 #   if [ -e ${quoteShell(paths.secpolBinary)} ] && [ "\${FORCE:-0}" != "1" ]; then
@@ -348,8 +361,8 @@ ${modeRule}
 type ${typeName};
 
 allow ${typeName} self:ability {
-    PROCMGR_AID_PRIORITY:1-220
-    PROCMGR_AID_MEM_LOCK
+    priority:1-220
+    mem_lock
 };
 
 allow ${typeName} slogger2_t:channel connect;
@@ -429,7 +442,7 @@ from typing import Any, Dict, List, Optional
 
 def strip_hash_comments(text: str) -> str:
     return "\\n".join(
-        "" if line.strip().startswith("#") else line
+        "" if line.strip().startswith("#") else line.split("#", 1)[0]
         for line in text.splitlines()
     )
 
@@ -452,11 +465,28 @@ def audit_ifs(text: str) -> List[Dict[str, Any]]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        cmd_part = line.split("#", 1)[0]
+        cmd_part = line.split("#", 1)[0].strip()
+        if not cmd_part:
+            continue
         if re.search(r"\\bslogger2\\b", cmd_part):
             has_slogger2 = True
+        if re.search(r"waitfor\\s+/dev/slog\\b(?!2)", cmd_part):
+            findings.append({
+                "rule": "TG-IFS-002B",
+                "severity": "WARNING",
+                "line": idx,
+                "message": "Legacy waitfor /dev/slog target detected; slogger2 registers /dev/slog2."
+            })
         if re.search(r"waitfor\\s+/dev/slog2\\b", cmd_part):
-            has_waitfor_slog2 = True
+            if not has_slogger2:
+                findings.append({
+                    "rule": "TG-IFS-002D",
+                    "severity": "CRITICAL",
+                    "line": idx,
+                    "message": "Premature waitfor /dev/slog2 placed before slogger2 is started."
+                })
+            else:
+                has_waitfor_slog2 = True
         if re.search(r"\\bio-sock\\b", cmd_part):
             has_io_sock = True
             io_sock_line = idx
@@ -476,42 +506,42 @@ def audit_ifs(text: str) -> List[Dict[str, Any]]:
                 "line": idx,
                 "message": "waitfor /dev/socket is not a universal network readiness check; use if_up -p <iface> (presence), if_up -l <iface> (physical link), and if_up <iface> (availability/IP config)."
             })
-        if re.search(r"\\bprocnto-smp-instr\\b", line):
+        if re.search(r"\\bprocnto-smp-instr\\b", cmd_part):
             findings.append({
                 "rule": "TG-IFS-001",
                 "severity": "WARNING",
                 "line": idx,
                 "message": "procnto-smp-instr detected; measure instrumentation overhead on target and use procnto-smp for production."
             })
-        if has_slogger2 and has_slog2_dep and not has_waitfor_slog2 and re.search(r"\\b(io-sock|lidar_|pump_ctrl|--slog2)\\b", line):
+        if has_slogger2 and has_slog2_dep and not has_waitfor_slog2 and re.search(r"(?:\\b(?:io-sock|lidar_\\w+|pump_ctrl\\w*)\\b|--slog2\\b)", cmd_part):
             findings.append({
                 "rule": "TG-IFS-002",
                 "severity": "CRITICAL",
                 "line": idx,
                 "message": "Boot race: slog2-dependent service launched before waitfor /dev/slog2."
             })
-        if re.search(r"\\[[^\\]]*uid\\s*=\\s*0[^\\]]*\\]", line) and not re.search(r"\\b(ksh|procnto|secpol|startup-)\\b", line):
+        if re.search(r"\\[[^\\]]*uid\\s*=\\s*0[^\\]]*\\]", cmd_part) and not re.search(r"\\b(ksh|procnto|secpol|secpolpush|startup-)\\b", cmd_part):
             findings.append({
                 "rule": "TG-IFS-003",
                 "severity": "CRITICAL",
                 "line": idx,
                 "message": "Overly broad [uid=0 gid=0] permission; migrate to secpol type."
             })
-        if re.search(r"\\[[^\\]]*\\+raw\\b[^\\]]*\\]", line) and not re.search(r"\\bvirtual\\s*=", line):
+        if re.search(r"\\[[^\\]]*\\+raw\\b[^\\]]*\\]", cmd_part) and not re.search(r"\\bvirtual\\s*=", cmd_part):
             findings.append({
                 "rule": "TG-IFS-004",
                 "severity": "WARNING",
                 "line": idx,
                 "message": "[+raw] overrides default mkifs executable stripping; remove [+raw] for production targets and retain unstripped ELF binaries on the host."
             })
-        if re.search(r"\\[[^\\]]*[+-]strip\\b[^\\]]*\\]", line):
+        if re.search(r"\\[[^\\]]*[+-]strip\\b[^\\]]*\\]", cmd_part):
             findings.append({
                 "rule": "TG-IFS-004",
                 "severity": "WARNING",
                 "line": idx,
                 "message": "Unsupported [+strip]/[-strip] attribute; QNX mkifs strips executables by default unless overridden by [+raw]."
             })
-        if "[+keeplinked]" in line or "+keeplinked" in line:
+        if "[+keeplinked]" in cmd_part or "+keeplinked" in cmd_part:
             findings.append({
                 "rule": "TG-IFS-005",
                 "severity": "INFO",
@@ -583,36 +613,144 @@ def audit_ipc(text: str) -> List[Dict[str, Any]]:
 def audit_trace(text: str, deadline_ms: float) -> Dict[str, Any]:
     latencies: List[float] = []
     reply_blocked = 0
+    send_blocked = 0
     malformed = 0
-    deadline_us = deadline_ms * 1000.0
+    dropped_markers = 0
+    missing_timestamps = 0
+    candidate_deadline_us = (
+        round(deadline_ms * 1_000_000.0) / 1000.0
+        if (math.isfinite(deadline_ms) and deadline_ms > 0)
+        else 0.0
+    )
+    valid_deadline = math.isfinite(deadline_ms) and deadline_ms > 0 and candidate_deadline_us > 0
+    deadline_us = candidate_deadline_us if valid_deadline else 2000.0
     unit_scale = {"ns": 0.001, "us": 1.0, "ms": 1000.0, "s": 1_000_000.0}
+    valid_states = {
+        "RUNNING",
+        "READY",
+        "REPLY-BLOCKED",
+        "SEND-BLOCKED",
+        "MUTEX",
+        "CONDVAR",
+        "SLOG2",
+        "INT",
+    }
+    rounding_note = (
+        "Python CLI uses Nearest-Rank percentiles with round(..., 9) rank ceiling and "
+        "IEEE-754 round(..., 2) (half-to-even) for p50_us/p95_us/p99_us/jitter_us display; "
+        "TypeScript traceAnalyzer preserves exact sample values for Nearest-Rank percentiles "
+        "at 0.001 us resolution."
+    )
 
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "REPLY-BLOCKED" in line:
-            reply_blocked += 1
-        m = re.search(r"lat=(\\d+(?:\\.\\d+)?)(ns|us|ms|s)\\b", line, re.IGNORECASE)
-        if m:
-            val = float(m.group(1))
-            latencies.append(val * unit_scale[m.group(2).lower()])
-        else:
-            malformed += 1
-
-    latencies.sort()
-    n = len(latencies)
-    if n == 0:
+    if re.search(r"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\ufffd]", text) or re.search(
+        r"\\b(TRACE_HEADER|QNX_KER|__KEV__)\\b", text
+    ):
         return {
+            "format": "native_kev_binary",
             "samples": 0,
-            "malformed": malformed,
+            "malformed": 1,
+            "dropped_markers": 0,
+            "missing_timestamps": 0,
             "percentile_method": "nearest_rank",
             "p50_us": 0,
             "p95_us": 0,
             "p99_us": 0,
             "jitter_us": 0,
             "reply_blocked": 0,
-            "passed": False if malformed > 0 else True,
+            "send_blocked": 0,
+            "deadline_us": deadline_us,
+            "rounding_note": rounding_note,
+            "passed": False,
+        }
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.search(
+            r"\\b(EVENTS_DROPPED|BUFFER_OVERFLOW|LOST_EVENTS|TRACE_DROPPED|SLOG2_DROPPED)\\b",
+            line,
+            re.IGNORECASE,
+        ):
+            dropped_markers += 1
+            continue
+        if re.match(r"^-\\d+(?:\\.\\d+)?\\s*(?:ns|us|ms|s)?\\b", line, re.IGNORECASE):
+            malformed += 1
+            continue
+        if re.match(r"^\\d+\\.\\d+\\.\\d+\\S*", line):
+            malformed += 1
+            continue
+
+        ts_m = re.match(r"^(\\d+(?:\\.\\d+)?)\\s*(ns|us|ms|s)\\b", line, re.IGNORECASE)
+        if not ts_m and re.match(
+            r"^\\d+(?:\\.\\d+)?\\s+(?:\\[CPU\\d+\\]|COMM\\b|THREAD\\b|INT\\b|SLOG2\\b)",
+            line,
+            re.IGNORECASE,
+        ):
+            malformed += 1
+            continue
+
+        prio_m = re.search(r"\\bprio=([^\\s]+)", line, re.IGNORECASE)
+        if prio_m:
+            if not re.fullmatch(r"\\d+", prio_m.group(1)):
+                malformed += 1
+                continue
+            prio_val = int(prio_m.group(1))
+            if prio_val < 0 or prio_val > 255:
+                malformed += 1
+                continue
+
+        lat_raw = re.search(r"\\blat=([^\\s]+)", line, re.IGNORECASE)
+        if not lat_raw:
+            malformed += 1
+            continue
+        lat_m = re.fullmatch(r"(\\d+(?:\\.\\d+)?)\\s*(ns|us|ms|s)", lat_raw.group(1), re.IGNORECASE)
+        if not lat_m:
+            malformed += 1
+            continue
+        lat_val = float(lat_m.group(1))
+        if not math.isfinite(lat_val) or lat_val < 0:
+            malformed += 1
+            continue
+
+        state_raw = re.search(r"\\bstate=([^\\s]+)", line, re.IGNORECASE)
+        if not state_raw:
+            malformed += 1
+            continue
+        state_upper = state_raw.group(1).upper()
+        if state_upper not in valid_states:
+            malformed += 1
+            continue
+
+        if not ts_m:
+            missing_timestamps += 1
+        if state_upper == "REPLY-BLOCKED":
+            reply_blocked += 1
+        elif state_upper == "SEND-BLOCKED":
+            send_blocked += 1
+
+        lat_us = round(lat_val * unit_scale[lat_m.group(2).lower()] * 1000.0) / 1000.0
+        latencies.append(lat_us)
+
+    latencies.sort()
+    n = len(latencies)
+    if n == 0:
+        return {
+            "format": "qnx_pulse_text",
+            "samples": 0,
+            "malformed": malformed,
+            "dropped_markers": dropped_markers,
+            "missing_timestamps": missing_timestamps,
+            "percentile_method": "nearest_rank",
+            "p50_us": 0,
+            "p95_us": 0,
+            "p99_us": 0,
+            "jitter_us": 0,
+            "reply_blocked": 0,
+            "send_blocked": 0,
+            "deadline_us": deadline_us,
+            "rounding_note": rounding_note,
+            "passed": malformed == 0 and dropped_markers == 0 and valid_deadline,
         }
 
     def pct(p: float) -> float:
@@ -623,16 +761,28 @@ def audit_trace(text: str, deadline_ms: float) -> Dict[str, Any]:
     p50, p95, p99 = pct(50), pct(95), pct(99)
     jitter = max(0.0, p99 - p50)
     return {
+        "format": "qnx_pulse_text",
         "samples": n,
         "malformed": malformed,
+        "dropped_markers": dropped_markers,
+        "missing_timestamps": missing_timestamps,
         "percentile_method": "nearest_rank",
         "p50_us": round(p50, 2),
         "p95_us": round(p95, 2),
         "p99_us": round(p99, 2),
         "jitter_us": round(jitter, 2),
         "reply_blocked": reply_blocked,
+        "send_blocked": send_blocked,
         "deadline_us": deadline_us,
-        "passed": p99 <= deadline_us and reply_blocked == 0 and malformed == 0,
+        "rounding_note": rounding_note,
+        "passed": (
+            p99 <= deadline_us
+            and reply_blocked == 0
+            and send_blocked == 0
+            and malformed == 0
+            and dropped_markers == 0
+            and valid_deadline
+        ),
     }
 
 
@@ -677,9 +827,18 @@ def main() -> int:
         print(f"ERROR: Input path is not a regular file: {shlex.quote(str(in_path))}", file=sys.stderr)
         return 2
 
-    if args.cmd == "trace" and (not math.isfinite(args.deadline_ms) or args.deadline_ms <= 0):
-        print(f"ERROR: --deadline-ms must be a positive finite number (got {args.deadline_ms}).", file=sys.stderr)
-        return 2
+    if args.cmd == "trace":
+        candidate_deadline_ns = (
+            round(args.deadline_ms * 1_000_000.0)
+            if (math.isfinite(args.deadline_ms) and args.deadline_ms > 0)
+            else 0
+        )
+        if not math.isfinite(args.deadline_ms) or args.deadline_ms <= 0 or candidate_deadline_ns < 1:
+            print(
+                f"ERROR: --deadline-ms must be a positive finite number >= 0.000001 ms (1 ns) (got {args.deadline_ms}).",
+                file=sys.stderr,
+            )
+            return 2
 
     try:
         content = in_path.read_text(encoding="utf-8")
@@ -720,7 +879,7 @@ def main() -> int:
                 f"Samples={report['samples']} P50={report['p50_us']}us "
                 f"P95={report['p95_us']}us P99={report['p99_us']}us "
                 f"Jitter(P99-P50)={report['jitter_us']}us "
-                f"REPLY-BLOCKED={report['reply_blocked']} Malformed={report['malformed']}"
+                f"REPLY-BLOCKED={report['reply_blocked']} SEND-BLOCKED={report['send_blocked']} Malformed={report['malformed']}"
             )
 
     if args.out is not None:
@@ -800,6 +959,39 @@ export function analyzeToolchainBundle(rawCfg: ToolchainConfig): ToolchainBundle
         'Makefile link target $(TARGET_ELF) cannot produce an executable without at least one compiled object file.',
       remediation: 'Add at least one source file path (e.g., src/main.c).',
     });
+  } else {
+    const basenames = cfg.sourceFiles.map((s) => s.split('/').pop() || s);
+    const dupBasenames = Array.from(
+      new Set(basenames.filter((b, idx) => basenames.indexOf(b) !== idx))
+    );
+    if (dupBasenames.length > 0) {
+      addFinding({
+        id: 'tcn-duplicate-basename',
+        ruleId: 'TG-TCN-002B',
+        module: 'TOOLCHAIN',
+        severity: 'WARNING',
+        title: `Duplicate source basename(s) across directories (${dupBasenames.join(', ')})`,
+        evidence: `sourceFiles=[${cfg.sourceFiles.join(', ')}] flatten via $(notdir $(SRCS)) into $(BUILD_DIR)/obj/%.o.`,
+        implication:
+          'Flattening object paths with $(notdir) causes identical filenames in different directories to collide during parallel or incremental builds.',
+        remediation:
+          'Rename colliding source files or preserve subdirectory structure in Makefile object paths.',
+      });
+    }
+    const nonCFiles = cfg.sourceFiles.filter((s) => !/\.c$/i.test(s));
+    if (nonCFiles.length > 0) {
+      addFinding({
+        id: 'tcn-non-c-sources',
+        ruleId: 'TG-TCN-002C',
+        module: 'TOOLCHAIN',
+        severity: 'WARNING',
+        title: `Non-.c source extension(s) require C++ compiler rules (${nonCFiles.join(', ')})`,
+        evidence: `Configured sourceFiles=[${nonCFiles.join(', ')}], whereas generated Makefile pattern rules match %.c.`,
+        implication:
+          'GNU Make %.c -> %.o rules will not compile .cpp/.cc files unless C++ compiler flags and pattern rules are configured.',
+        remediation: 'Use .c sources or add QCC C++ compilation rules (qcc -lang-c++).',
+      });
+    }
   }
 
   // Library dependency consistency check
@@ -903,11 +1095,12 @@ export function analyzeToolchainBundle(rawCfg: ToolchainConfig): ToolchainBundle
 
   // Cross-artifact relative path consistency check (when arch is valid)
   if (supportedArch && cfg.projectName) {
+    const usesSecpol = cfg.secpolProfile !== 'secpol-none';
     const makefileHasBuildfile = makefile.includes(paths.buildfile);
-    const makefileHasSecpolBin = makefile.includes(paths.secpolBinary);
+    const makefileHasSecpolBin = !usesSecpol || makefile.includes(paths.secpolBinary);
     const makefileHasIfsBin = makefile.includes(paths.ifsImage);
     const buildHasTargetElf = build.includes(paths.targetBinary);
-    const buildHasSecpolBin = build.includes(paths.secpolBinary);
+    const buildHasSecpolBin = !usesSecpol || build.includes(paths.secpolBinary);
     const qemuHasIfsBin = qemu.includes(paths.ifsImage);
     const buildHasLibMismatch =
       hasSlog2Lib && (!build.includes('libslog2.so') || !build.includes('slogger2'));

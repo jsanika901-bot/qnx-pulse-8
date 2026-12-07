@@ -159,20 +159,22 @@ export function validateCodelabLesson(lesson: CodelabLesson): CodelabLessonValid
     const distinguishesSourceAndBin =
       /\.secpol\b/.test(lesson.codeSnippet) && /\.bin\b/.test(lesson.codeSnippet);
     const notesUnverifiedPolicy = /unverified|illustrative/i.test(fullText);
+    const usesLegacySecpolP =
+      /\bsecpol\s+-p\b/.test(lesson.codeSnippet) && !/\bsecpolpush\b/.test(lesson.codeSnippet);
 
-    if (!mentionsSecpolCompile || !distinguishesSourceAndBin || !notesUnverifiedPolicy) {
+    if (!mentionsSecpolCompile || !distinguishesSourceAndBin || !notesUnverifiedPolicy || usesLegacySecpolP) {
       addFinding({
         id: `lab-secpol-${lesson.id}`,
         ruleId: 'TG-LAB-002',
         module: 'CODELAB',
         severity: 'WARNING',
-        title: 'Security policy lesson must distinguish .secpol source from compiled secpol.bin output',
-        evidence: `secpolcompile=${mentionsSecpolCompile}, source+bin=${distinguishesSourceAndBin}, unverifiedNote=${notesUnverifiedPolicy}`,
-        implication: 'Learners may attempt to load uncompiled .secpol text on target or treat placeholder rules as verified.',
-        remediation: 'Show secpolcompile -o ...secpol.bin ...secpol and explicitly mark policy rules as unverified placeholders.',
+        title: 'Security policy lesson must distinguish .secpol source from compiled secpol.bin output pushed via secpolpush',
+        evidence: `secpolcompile=${mentionsSecpolCompile}, source+bin=${distinguishesSourceAndBin}, unverifiedNote=${notesUnverifiedPolicy}, legacySecpolP=${usesLegacySecpolP}`,
+        implication: 'Learners may attempt to load uncompiled .secpol text on target, rely on legacy secpol -p instead of secpolpush, or treat placeholder rules as verified.',
+        remediation: 'Show secpolcompile -o ...secpol.bin ...secpol with secpolpush in .script and explicitly mark policy rules as unverified placeholders.',
       });
     } else {
-      passedChecks.push('.secpol source vs secpolcompile binary & unverified caveat verified');
+      passedChecks.push('.secpol source vs secpolcompile binary, secpolpush, & unverified caveat verified');
     }
   }
 
