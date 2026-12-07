@@ -538,7 +538,7 @@ export default function App() {
       <footer className="border-t border-slate-800/80 bg-[#0D141F]">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-400">
           <p className="leading-relaxed">
-            Host Static &amp; Trace Diagnostic Tool (TIMEGUARD Engine): Distinguishes heuristic estimates from measured QNX SDP 8.0 target outputs. Does not claim ISO 26262 certification or substitute hardware-in-the-loop timing verification.
+            Host Static &amp; Trace Diagnostic Tool (TIMEGUARD Engine): Distinguishes heuristic estimates from measured QNX SDP 8.0 target outputs. Target <code className="text-slate-300">qcc</code> compilation, QNX Neutrino execution, QEMU boot, WCET, hardware timing verification, and HIL remain <strong className="text-slate-300">NOT VERIFIED</strong>; does not claim ISO 26262 certification.
           </p>
           <span className="font-mono text-slate-500 whitespace-nowrap shrink-0">
             QNX SDP 8.0 Workbench

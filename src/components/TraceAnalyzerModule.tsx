@@ -407,8 +407,8 @@ export function TraceAnalyzerModule({
             </span>
           </p>
           <p className="text-slate-400">
-            <strong className="text-slate-200">Statistical Definitions:</strong>{' '}
-            {metrics.percentileMethod} {metrics.jitterDefinition}
+            <strong className="text-slate-200">Statistical Definitions &amp; Scope:</strong>{' '}
+            {metrics.percentileMethod} {metrics.jitterDefinition} Measured target WCET, hardware timing verification, HIL, QNX Neutrino execution, QEMU boot, and <code className="text-slate-300">qcc</code> compilation are <strong className="text-slate-200">NOT VERIFIED</strong> (no ISO 26262 certification claimed).
           </p>
         </div>
       </div>
